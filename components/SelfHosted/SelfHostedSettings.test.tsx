@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { SelfHostedSettings } from './SelfHostedSettings';
 import { ACCESS_CODE_STORAGE_KEY, useSelfHostedStatus } from './useSelfHostedStatus';
 
@@ -29,11 +29,21 @@ describe('SelfHostedSettings', () => {
 
   it('hides the section when self-hosted mode is off', async () => {
     stubStatus({ enabled: false });
-
     const { container } = render(<Harness />);
 
     await waitFor(() => expect(fetch).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
     expect(container.textContent).toBe('');
+  });
+
+  it('renders the section once self-hosted mode is on', async () => {
+    stubStatus({ enabled: true });
+    const { container } = render(<Harness />);
+
+    await waitFor(() => expect(container.textContent).toContain('Self-hosted'));
   });
 
   it('asks for the access code when checks are missing', async () => {

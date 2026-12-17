@@ -47,12 +47,14 @@ export function SettingsModal({
   onExportPlaylistsAsPublicChange,
 }: SettingsModalProps) {
   const { navidrome } = useAuth()
-  const [activeSection, setActiveSection] = useState<SettingsSection>("data")
+  const [selectedSection, setActiveSection] = useState<SettingsSection>("data")
   const [showConfirm, setShowConfirm] = useState(false)
   const [status, setStatus] = useState<ActionStatus>({ kind: "idle" })
   const selfHosted = useSelfHostedStatus()
   const { refresh: refreshSelfHostedStatus } = selfHosted
   const isSelfHosted = selfHosted.status?.enabled === true
+  const activeSection: SettingsSection =
+    selectedSection === "self-hosted" && !isSelfHosted ? "data" : selectedSection
 
   useEffect(() => {
     if (isOpen) refreshSelfHostedStatus()

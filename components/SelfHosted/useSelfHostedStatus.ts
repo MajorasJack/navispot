@@ -41,14 +41,17 @@ export const useSelfHostedStatus = (): SelfHostedStatusState => {
       cache: "no-store",
       signal: abortController.signal,
     })
-      .then((response) => response.json() as Promise<SelfHostedStatus>)
+      .then((response) => {
+        if (!response.ok) throw new Error(`Status request failed: ${response.status}`)
+        return response.json() as Promise<SelfHostedStatus>
+      })
       .then((fetchedStatus) => {
         setStatus(fetchedStatus)
         setIsLoading(false)
       })
       .catch(() => {
         if (abortController.signal.aborted) return
-        setStatus({ enabled: false })
+        setStatus((lastKnownStatus) => lastKnownStatus ?? { enabled: false })
         setIsLoading(false)
       })
 

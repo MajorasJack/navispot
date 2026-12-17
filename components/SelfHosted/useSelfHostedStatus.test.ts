@@ -53,4 +53,43 @@ describe('useSelfHostedStatus', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   });
+
+  it('reports disabled when the initial request is rejected', async () => {
+    fetchMock.mockRejectedValue(new Error('network down'));
+
+    const { result } = renderHook(() => useSelfHostedStatus());
+
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: false }));
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('reports disabled when the initial response is not ok', async () => {
+    fetchMock.mockResolvedValue(new Response('{"enabled":true}', { status: 500 }));
+
+    const { result } = renderHook(() => useSelfHostedStatus());
+
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: false }));
+  });
+
+  it('keeps the last known status when a refresh is rejected', async () => {
+    const { result } = renderHook(() => useSelfHostedStatus());
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
+    fetchMock.mockRejectedValue(new Error('network down'));
+
+    act(() => result.current.refresh());
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.status).toEqual({ enabled: true });
+  });
+
+  it('keeps the last known status when a refresh response is not ok', async () => {
+    const { result } = renderHook(() => useSelfHostedStatus());
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
+    fetchMock.mockResolvedValue(new Response('{"enabled":false}', { status: 502 }));
+
+    act(() => result.current.refresh());
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.status).toEqual({ enabled: true });
+  });
 });
