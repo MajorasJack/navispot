@@ -8,8 +8,10 @@ const digest = (value: string): Buffer => createHash('sha256').update(value).dig
 
 /**
  * Compares the request's access code header with the configured code in constant time.
+ * An empty configured code never matches.
  */
 export const hasValidAccessCode = (request: Request, accessCode: string): boolean =>
+  accessCode !== '' &&
   timingSafeEqual(digest(request.headers.get(ACCESS_CODE_HEADER) ?? ''), digest(accessCode));
 
 /**

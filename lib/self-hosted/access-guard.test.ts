@@ -42,6 +42,11 @@ describe('access guard', () => {
     expect(guardSelfHostedRoute(requestWith(`${accessCode}-extra`), enabledConfig)?.status).toBe(401);
   });
 
+  it('rejects every request when the configured access code is empty', () => {
+    expect(hasValidAccessCode(requestWith(), '')).toBe(false);
+    expect(hasValidAccessCode(requestWith(''), '')).toBe(false);
+  });
+
   it('returns 404 when self-hosted mode is off', async () => {
     const response = guardSelfHostedRoute(requestWith(accessCode), { enabled: false });
 

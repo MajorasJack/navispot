@@ -2,9 +2,9 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DATABASE_FILE_NAME, openDatabase } from './database'
+import { applyMigrations, DATABASE_FILE_NAME, openDatabase } from './database'
 import { MIGRATIONS } from './migrations'
 
 describe('openDatabase', () => {
@@ -88,7 +88,7 @@ describe('openDatabase', () => {
     const database = open(':memory:')
     insertPlaylist(database, 'playlist-1')
 
-    expect(() => insertTrack(database, 'playlist-1', 'bogus')).toThrow()
+    expect(() => insertTrack(database, 'playlist-1', 'bogus')).toThrow(/CHECK constraint failed/)
   })
 
   it("deletes a playlist's tracks when the playlist is deleted", () => {
@@ -102,5 +102,38 @@ describe('openDatabase', () => {
       total: number
     }
     expect(count.total).toBe(0)
+  })
+
+  it('refuses a store created by a newer version of NaviSpot', () => {
+    const filePath = path.join(temporaryDirectory, DATABASE_FILE_NAME)
+    const newerVersion = MIGRATIONS.length + 1
+    const rawDatabase = new DatabaseSync(filePath)
+    rawDatabase.exec(`PRAGMA user_version = ${newerVersion}`)
+    rawDatabase.close()
+
+    expect(() => open(filePath)).toThrow(
+      `The NaviSpot store was created by a newer version of NaviSpot (schema ${newerVersion}, this version supports ${MIGRATIONS.length}).`
+    )
+  })
+
+  it('rethrows the original migration error when the rollback also fails', () => {
+    const database = new DatabaseSync(':memory:')
+    openDatabases.push(database)
+
+    expect(() => applyMigrations(database, ['COMMIT; SELECT * FROM missing_table'])).toThrow(
+      /no such table: missing_table/
+    )
+  })
+
+  it('rolls back every migration when one fails', () => {
+    const database = new DatabaseSync(':memory:')
+    openDatabases.push(database)
+
+    expect(() => applyMigrations(database, ['CREATE TABLE first_table (id INTEGER)', 'NOT VALID SQL'])).toThrow()
+
+    const tableNames = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+    const row = database.prepare('PRAGMA user_version').get() as { user_version: number }
+    expect(tableNames).toEqual([])
+    expect(row.user_version).toBe(0)
   })
 })
