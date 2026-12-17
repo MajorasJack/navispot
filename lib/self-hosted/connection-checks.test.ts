@@ -69,6 +69,32 @@ describe('checkNavidrome', () => {
     });
   });
 
+  it('reports a server error as reachable but not authenticated', async () => {
+    stubFetch(async () => new Response('Internal Server Error', { status: 503 }));
+
+    const result = await checkNavidrome(navidromeConnection());
+
+    expect(result).toEqual({
+      reachable: true,
+      authenticated: false,
+      admin: false,
+      error: 'Navidrome answered with an error (HTTP 503)',
+    });
+  });
+
+  it('reports a successful response with a non-JSON body as an error from Navidrome', async () => {
+    stubFetch(async () => new Response('<html>Not Navidrome</html>', { status: 200 }));
+
+    const result = await checkNavidrome(navidromeConnection());
+
+    expect(result).toEqual({
+      reachable: true,
+      authenticated: false,
+      admin: false,
+      error: 'Navidrome answered with an error (HTTP 200)',
+    });
+  });
+
   it('reports Navidrome as unreachable when the request times out', async () => {
     stubFetch(neverResolvingFetch);
 
@@ -110,6 +136,44 @@ describe('checkLidarr', () => {
       reachable: true,
       authorised: false,
       error: "Lidarr rejected NaviSpot's API key",
+    });
+  });
+
+  it('reports a server error as reachable but not authorised', async () => {
+    stubFetch(async () => new Response('Bad Gateway', { status: 502 }));
+
+    const result = await checkLidarr(lidarrConnection());
+
+    expect(result).toEqual({
+      reachable: true,
+      authorised: false,
+      error: 'Lidarr answered with an error (HTTP 502)',
+    });
+  });
+
+  it('reports a successful response with a non-JSON body as an error from Lidarr', async () => {
+    stubFetch(async () => new Response('<html>Not Lidarr</html>', { status: 200 }));
+
+    const result = await checkLidarr(lidarrConnection());
+
+    expect(result).toEqual({
+      reachable: true,
+      authorised: false,
+      error: 'Lidarr answered with an error (HTTP 200)',
+    });
+  });
+
+  it('reports Lidarr as unreachable when the connection fails', async () => {
+    stubFetch(async () => {
+      throw new TypeError('fetch failed');
+    });
+
+    const result = await checkLidarr(lidarrConnection());
+
+    expect(result).toEqual({
+      reachable: false,
+      authorised: false,
+      error: 'Lidarr could not be reached',
     });
   });
 
