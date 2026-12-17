@@ -1,0 +1,138 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LidarrConnection, NavidromeConnection } from './config';
+import { checkLidarr, checkNavidrome } from './connection-checks';
+
+const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`;
+
+const navidromeConnection = (): NavidromeConnection => ({
+  url: 'http://navidrome.test',
+  username: randomText('user'),
+  password: randomText('password'),
+});
+
+const lidarrConnection = (): LidarrConnection => ({
+  url: 'http://lidarr.test',
+  apiKey: randomText('api-key'),
+});
+
+const stubFetch = (respond: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>): ReturnType<typeof vi.fn> => {
+  const fetchMock = vi.fn(respond);
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+
+const neverResolvingFetch = (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+  });
+
+describe('checkNavidrome', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports an admin Navidrome account', async () => {
+    const connection = navidromeConnection();
+    const fetchMock = stubFetch(async () => Response.json({ token: 'token', id: 'id', isAdmin: true }));
+
+    const result = await checkNavidrome(connection);
+
+    expect(result).toEqual({ reachable: true, authenticated: true, admin: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://navidrome.test/auth/login',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ username: connection.username, password: connection.password }),
+      }),
+    );
+  });
+
+  it('reports a non-admin account as authenticated but not admin', async () => {
+    stubFetch(async () => Response.json({ token: 'token', id: 'id', isAdmin: false }));
+
+    const result = await checkNavidrome(navidromeConnection());
+
+    expect(result).toEqual({ reachable: true, authenticated: true, admin: false });
+  });
+
+  it('reports rejected credentials', async () => {
+    stubFetch(async () => new Response('{"error":"Invalid username or password"}', { status: 401 }));
+
+    const result = await checkNavidrome(navidromeConnection());
+
+    expect(result).toEqual({
+      reachable: true,
+      authenticated: false,
+      admin: false,
+      error: 'Navidrome rejected the username or password',
+    });
+  });
+
+  it('reports Navidrome as unreachable when the request times out', async () => {
+    stubFetch(neverResolvingFetch);
+
+    const result = await checkNavidrome(navidromeConnection(), 50);
+
+    expect(result).toEqual({
+      reachable: false,
+      authenticated: false,
+      admin: false,
+      error: 'Navidrome could not be reached',
+    });
+  });
+});
+
+describe('checkLidarr', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports an authorised Lidarr with its version', async () => {
+    const connection = lidarrConnection();
+    const fetchMock = stubFetch(async () => Response.json({ version: '2.9.6.4552' }));
+
+    const result = await checkLidarr(connection);
+
+    expect(result).toEqual({ reachable: true, authorised: true, version: '2.9.6.4552' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://lidarr.test/api/v1/system/status',
+      expect.objectContaining({ headers: { 'X-Api-Key': connection.apiKey } }),
+    );
+  });
+
+  it('reports a rejected Lidarr API key', async () => {
+    stubFetch(async () => new Response('Unauthorized', { status: 401 }));
+
+    const result = await checkLidarr(lidarrConnection());
+
+    expect(result).toEqual({
+      reachable: true,
+      authorised: false,
+      error: "Lidarr rejected NaviSpot's API key",
+    });
+  });
+
+  it('never includes the password or API key in any result', async () => {
+    const navidrome = navidromeConnection();
+    const lidarr = lidarrConnection();
+    const responses = [
+      async (): Promise<Response> => Response.json({ isAdmin: true }),
+      async (): Promise<Response> => new Response(`bad ${navidrome.password} ${lidarr.apiKey}`, { status: 401 }),
+      async (): Promise<Response> => new Response(`broken ${navidrome.password} ${lidarr.apiKey}`, { status: 500 }),
+      async (): Promise<Response> => {
+        throw new Error(`connect failed ${navidrome.password} ${lidarr.apiKey}`);
+      },
+    ];
+
+    const results = [];
+    for (const respond of responses) {
+      stubFetch(respond);
+      results.push(await checkNavidrome(navidrome), await checkLidarr(lidarr));
+    }
+
+    const serialisedResults = JSON.stringify(results);
+    expect(serialisedResults).not.toContain(navidrome.password);
+    expect(serialisedResults).not.toContain(lidarr.apiKey);
+  });
+});
