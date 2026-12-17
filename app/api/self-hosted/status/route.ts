@@ -7,9 +7,11 @@ import type { SelfHostedStatus } from '@/lib/self-hosted/types';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+const NOT_STARTED_PROBLEM = 'Self-hosted mode is configured but was not started by the server; check the server logs.';
+
 const disabledStatus = (): SelfHostedStatus => {
   const config = readSelfHostedConfig(process.env);
-  return config.enabled ? { enabled: false } : { enabled: false, problem: config.problem };
+  return { enabled: false, problem: config.enabled ? NOT_STARTED_PROBLEM : config.problem };
 };
 
 const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHostedStatus> => {
@@ -33,7 +35,8 @@ const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHost
  * Reports whether self-hosted mode is on and, for a request with a valid access code,
  * the results of the Navidrome, Lidarr and store checks.
  *
- * Always answers 200: `{ enabled: false, problem? }` when the mode is off, `{ enabled: true }`
+ * Always answers 200: `{ enabled: false, problem? }` when the mode is off or was configured but
+ * not started by the server, `{ enabled: true }`
  * when the access code is missing or wrong, and `{ enabled: true, checks }` otherwise.
  */
 export const GET = async (request: Request): Promise<Response> => {

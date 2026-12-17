@@ -97,7 +97,7 @@ Unmatched tracks can be exported as JSON for later addition to Navidrome.
 
 ### Prerequisites
 
-- Node.js 18.17+
+- Node.js 20.9+ (the minimum for Next.js 16); self-hosted mode needs Node.js 24, which Docker and CI use
 - Spotify Developer account
 - Spotify account — **Premium is only required if you want to export your own personal/private playlists.** Public playlist imports work with a free Spotify account (or no Spotify account at all — only your app's dev-mode keys are used).
 - Running Navidrome instance
@@ -161,11 +161,13 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 # LIDARR_API_KEY=
 ```
 
+- Self-hosted mode needs Node.js 24 (its store uses the built-in `node:sqlite`). The Docker image and CI already use Node.js 24; hosted mode runs on any supported Node.js version.
 - The mode is on only when all four of `NAVIDROME_URL`, `NAVIDROME_USERNAME`, `NAVIDROME_PASSWORD` and `NAVISPOT_ACCESS_CODE` are set.
 - The Navidrome account must be an admin, so NaviSpot can start library scans.
 - In Docker the store (`navispot.db`) lives in the `navispot-data` volume, mounted at `/app/data`; keep the volume to retain state across restarts. Under `next dev` or `next start` it lives in `./data`.
 - `NAVISPOT_DATA_DIR` changes the location; in Docker it must stay inside the mounted `/app/data`.
 - Enter the access code in **Settings → Self-hosted** to see the connection checks.
+- When the variables are only partly set or invalid, the mode stays off, the server logs a warning naming the variable at fault, and the same message is returned by `/api/self-hosted/status`.
 
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
 

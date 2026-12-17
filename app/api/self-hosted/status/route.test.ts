@@ -61,6 +61,33 @@ describe('GET /api/self-hosted/status', () => {
     });
   });
 
+  it('reports that the server did not start self-hosted mode when it is configured but has no runtime', async () => {
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(null);
+    vi.stubEnv('NAVIDROME_URL', 'http://navidrome.test');
+    vi.stubEnv('NAVIDROME_USERNAME', randomText('user'));
+    vi.stubEnv('NAVIDROME_PASSWORD', randomText('password'));
+    vi.stubEnv('NAVISPOT_ACCESS_CODE', randomText('access-code'));
+
+    const response = await GET(statusRequest());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      enabled: false,
+      problem: 'Self-hosted mode is configured but was not started by the server; check the server logs.',
+    });
+  });
+
+  it('returns enabled true without checks when the access code is wrong', async () => {
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
+
+    const response = await GET(statusRequest(randomText('wrong-code')));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ enabled: true });
+    expect(checkNavidrome).not.toHaveBeenCalled();
+    expect(checkLidarr).not.toHaveBeenCalled();
+  });
+
   it('returns enabled true without checks when no access code is sent', async () => {
     vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
 
