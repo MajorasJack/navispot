@@ -25,20 +25,34 @@ export const createReconciler = ({ intervalMs, runTick, onError }: ReconcilerOpt
   let runningTicks: Promise<void> | null = null;
   let wakeRequested = false;
 
+  const reportError = (error: unknown): void => {
+    try {
+      onError(error);
+    } catch {
+      return;
+    }
+  };
+
   const runTicks = async (signal: AbortSignal): Promise<void> => {
     do {
       wakeRequested = false;
       try {
         await runTick(signal);
       } catch (error) {
-        if (!signal.aborted) onError(error);
+        if (!signal.aborted) reportError(error);
       }
     } while (wakeRequested && !signal.aborted);
-    runningTicks = null;
   };
 
   const beginTicks = (signal: AbortSignal): void => {
-    runningTicks = runTicks(signal);
+    const ticks: Promise<void> = runTicks(signal)
+      .catch(() => undefined)
+      .finally(() => {
+        if (runningTicks !== ticks) return;
+        runningTicks = null;
+        if (wakeRequested && !signal.aborted) beginTicks(signal);
+      });
+    runningTicks = ticks;
   };
 
   const onInterval = (): void => {

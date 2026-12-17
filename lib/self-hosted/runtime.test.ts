@@ -59,7 +59,7 @@ describe('startSelfHostedRuntime', () => {
     expect(runtime).toMatchObject({
       database: null,
       reconciler: null,
-      storeError: expect.stringMatching(/\S/),
+      storeError: expect.stringMatching(/ENOTDIR|EEXIST|not a directory/i),
     });
   });
 
@@ -70,6 +70,7 @@ describe('startSelfHostedRuntime', () => {
 
     expect(runtime?.database?.isOpen).toBe(true);
     expect(runtime?.storeError).toBeNull();
+    expect(runtime?.reconciler).not.toBeNull();
     expect(fs.existsSync(path.join(dataDir, DATABASE_FILE_NAME))).toBe(true);
   });
 });

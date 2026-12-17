@@ -87,6 +87,29 @@ describe('createReconciler', () => {
     expect(runTick).toHaveBeenCalledTimes(2);
   });
 
+  it('does not lose a wake that arrives while a tick is finishing', async () => {
+    const callCounts: number[] = [];
+    for (const microtaskDelay of [0, 1, 2, 3, 4, 5, 6]) {
+      const firstTick = createDeferred();
+      const runTick = vi
+        .fn(async (): Promise<void> => undefined)
+        .mockImplementationOnce(() => firstTick.promise);
+      const delayedReconciler = createReconciler({ intervalMs: INTERVAL_MS * 100, runTick, onError: vi.fn() });
+      delayedReconciler.start();
+      delayedReconciler.wake();
+
+      firstTick.resolve();
+      for (let step = 0; step < microtaskDelay; step += 1) await Promise.resolve();
+      delayedReconciler.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      await delayedReconciler.stop();
+
+      callCounts.push(runTick.mock.calls.length);
+    }
+
+    expect(callCounts).toEqual([2, 2, 2, 2, 2, 2, 2]);
+  });
+
   it('keeps ticking after a tick throws and reports the error', async () => {
     const tickError = new Error(fakeMessage());
     const runTick = vi
@@ -99,6 +122,38 @@ describe('createReconciler', () => {
     await vi.advanceTimersByTimeAsync(INTERVAL_MS * 2);
 
     expect(onError).toHaveBeenCalledWith(tickError);
+    expect(runTick).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps ticking after a tick throws synchronously', async () => {
+    const tickError = new Error(fakeMessage());
+    const runTick = vi
+      .fn(async (): Promise<void> => undefined)
+      .mockImplementationOnce((): Promise<void> => {
+        throw tickError;
+      });
+    const onError = vi.fn();
+    reconciler = createReconciler({ intervalMs: INTERVAL_MS, runTick, onError });
+
+    reconciler.start();
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS * 2);
+
+    expect(onError).toHaveBeenCalledWith(tickError);
+    expect(runTick).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps ticking when onError throws', async () => {
+    const runTick = vi
+      .fn(async (): Promise<void> => undefined)
+      .mockRejectedValueOnce(new Error(fakeMessage()));
+    const onError = vi.fn((): void => {
+      throw new Error(fakeMessage());
+    });
+    reconciler = createReconciler({ intervalMs: INTERVAL_MS, runTick, onError });
+
+    reconciler.start();
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS * 2);
+
     expect(runTick).toHaveBeenCalledTimes(2);
   });
 
