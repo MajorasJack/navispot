@@ -147,6 +147,25 @@ NEXT_PUBLIC_APP_URL=https://your-domain.com #localhost: http://127.0.0.1:3000
 
 Update Spotify Dashboard with your production redirect URI.
 
+### Self-hosted mode
+
+Self-hosted mode lets the NaviSpot server talk to your Navidrome (and, later, Lidarr) on its own, so syncing can run on the server rather than only while a browser tab is open. It is the foundation for the upcoming Lidarr sync. Hosted mode and the browser login are unchanged: leave these variables unset and nothing differs.
+
+```env
+NAVIDROME_URL=http://navidrome:4533
+NAVIDROME_USERNAME=your-admin-user
+NAVIDROME_PASSWORD=your-password
+NAVISPOT_ACCESS_CODE=at-least-12-characters
+# NAVISPOT_DATA_DIR=./data   # optional, defaults to ./data
+# LIDARR_URL=http://lidarr:8686   # optional, needs both Lidarr variables
+# LIDARR_API_KEY=
+```
+
+- The mode is on only when all four of `NAVIDROME_URL`, `NAVIDROME_USERNAME`, `NAVIDROME_PASSWORD` and `NAVISPOT_ACCESS_CODE` are set.
+- The Navidrome account must be an admin, so NaviSpot can start library scans.
+- State is stored in `data/navispot.db`. Docker Compose mounts `./data` to `/app/data`; keep it to retain state across restarts.
+- Enter the access code in **Settings → Self-hosted** to see the connection checks.
+
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
 
 The hosted demo is served over HTTPS, and browsers block plain-HTTP requests

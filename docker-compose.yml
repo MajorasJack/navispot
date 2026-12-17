@@ -9,6 +9,8 @@ services:
       - NODE_ENV=production
     env_file:
       - .env.local
+    volumes:
+      - ./data:/app/data
     restart: unless-stopped
 
   # Optional: Navidrome instance for testing
