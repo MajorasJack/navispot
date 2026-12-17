@@ -1,0 +1,60 @@
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import type { SelfHostedConfig } from './config';
+import { createReconciler, RECONCILER_INTERVAL_MS, type Reconciler } from './reconciler';
+import { DATABASE_FILE_NAME, openDatabase } from './store/database';
+
+export interface SelfHostedRuntime {
+  config: Extract<SelfHostedConfig, { enabled: true }>;
+  database: DatabaseSync | null;
+  storeError: string | null;
+  reconciler: Reconciler | null;
+}
+
+const RUNTIME_KEY: unique symbol = Symbol.for('navispot.selfHostedRuntime') as never;
+
+type RuntimeHolder = typeof globalThis & { [RUNTIME_KEY]?: SelfHostedRuntime };
+
+const runtimeHolder = globalThis as RuntimeHolder;
+
+const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const reportTickError = (error: unknown): void =>
+  console.error(`NaviSpot reconciler tick failed: ${describeError(error)}`);
+
+const runTick = async (): Promise<void> => {};
+
+const openStore = (dataDir: string): Pick<SelfHostedRuntime, 'database' | 'storeError'> => {
+  try {
+    return { database: openDatabase(path.join(dataDir, DATABASE_FILE_NAME)), storeError: null };
+  } catch (error) {
+    return { database: null, storeError: describeError(error) };
+  }
+};
+
+/**
+ * Returns the running self-hosted runtime, or null when it has not been started.
+ */
+export const getSelfHostedRuntime = (): SelfHostedRuntime | null => runtimeHolder[RUNTIME_KEY] ?? null;
+
+/**
+ * Starts the self-hosted runtime once per process: opens the store and starts the reconciler.
+ *
+ * Returns null when self-hosted mode is off. When the store cannot be opened the runtime still
+ * starts, with no database or reconciler and the reason in `storeError`.
+ */
+export const startSelfHostedRuntime = (config: SelfHostedConfig): SelfHostedRuntime | null => {
+  if (!config.enabled) return null;
+
+  const existingRuntime = getSelfHostedRuntime();
+  if (existingRuntime) return existingRuntime;
+
+  const { database, storeError } = openStore(config.dataDir);
+  const reconciler = database
+    ? createReconciler({ intervalMs: RECONCILER_INTERVAL_MS, runTick, onError: reportTickError })
+    : null;
+  reconciler?.start();
+
+  runtimeHolder[RUNTIME_KEY] = { config, database, storeError, reconciler };
+  return runtimeHolder[RUNTIME_KEY];
+};
