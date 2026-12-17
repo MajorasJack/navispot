@@ -1,0 +1,94 @@
+// @vitest-environment node
+import path from 'node:path';
+import { describe, it, expect } from 'vitest';
+import { readSelfHostedConfig } from './config';
+
+const validEnv = {
+  NAVIDROME_URL: 'http://navidrome:4533',
+  NAVIDROME_USERNAME: 'jack',
+  NAVIDROME_PASSWORD: 'secret',
+  NAVISPOT_ACCESS_CODE: 'a-long-access-code',
+};
+
+describe('readSelfHostedConfig', () => {
+  it('returns disabled without a problem when no Navidrome variables are set', () => {
+    expect(readSelfHostedConfig({})).toEqual({ enabled: false });
+  });
+
+  it('returns a problem when only some Navidrome variables are set', () => {
+    const config = readSelfHostedConfig({ NAVIDROME_URL: 'http://navidrome:4533' });
+
+    expect(config.enabled).toBe(false);
+    expect(config.enabled === false && config.problem).toContain('NAVIDROME_USERNAME');
+    expect(config.enabled === false && config.problem).toContain('NAVIDROME_PASSWORD');
+  });
+
+  it('returns a problem when the access code is missing', () => {
+    const config = readSelfHostedConfig({ ...validEnv, NAVISPOT_ACCESS_CODE: undefined });
+
+    expect(config.enabled).toBe(false);
+    expect(config.enabled === false && config.problem).toContain('NAVISPOT_ACCESS_CODE');
+  });
+
+  it('returns a problem when the access code is shorter than 12 characters', () => {
+    const config = readSelfHostedConfig({ ...validEnv, NAVISPOT_ACCESS_CODE: 'short-code' });
+
+    expect(config.enabled).toBe(false);
+    expect(config.enabled === false && config.problem).toContain('12');
+  });
+
+  it('returns a problem when NAVIDROME_URL is not http or https', () => {
+    const config = readSelfHostedConfig({ ...validEnv, NAVIDROME_URL: 'ftp://navidrome:4533' });
+
+    expect(config.enabled).toBe(false);
+    expect(config.enabled === false && config.problem).toContain('NAVIDROME_URL');
+  });
+
+  it('enables with Navidrome and no Lidarr', () => {
+    const config = readSelfHostedConfig({ ...validEnv, NAVIDROME_URL: 'http://navidrome:4533/' }, '/app');
+
+    expect(config).toEqual({
+      enabled: true,
+      navidrome: { url: 'http://navidrome:4533', username: 'jack', password: 'secret' },
+      lidarr: null,
+      accessCode: 'a-long-access-code',
+      dataDir: path.join('/app', 'data'),
+    });
+  });
+
+  it('enables Lidarr only when both LIDARR_URL and LIDARR_API_KEY are set', () => {
+    const urlOnly = readSelfHostedConfig({ ...validEnv, LIDARR_URL: 'http://lidarr:8686' });
+    const both = readSelfHostedConfig({ ...validEnv, LIDARR_URL: 'http://lidarr:8686/', LIDARR_API_KEY: 'key' });
+
+    expect(urlOnly.enabled && urlOnly.lidarr).toBeNull();
+    expect(both.enabled && both.lidarr).toEqual({ url: 'http://lidarr:8686', apiKey: 'key' });
+  });
+
+  it('defaults the data directory to data under the working directory', () => {
+    const defaulted = readSelfHostedConfig(validEnv, '/srv/navispot');
+    const overridden = readSelfHostedConfig({ ...validEnv, NAVISPOT_DATA_DIR: '/var/lib/navispot' }, '/srv/navispot');
+
+    expect(defaulted.enabled && defaulted.dataDir).toBe(path.join('/srv/navispot', 'data'));
+    expect(overridden.enabled && overridden.dataDir).toBe('/var/lib/navispot');
+  });
+
+  it('trims surrounding whitespace from every value', () => {
+    const config = readSelfHostedConfig({
+      NAVIDROME_URL: '  http://navidrome:4533  ',
+      NAVIDROME_USERNAME: '  jack ',
+      NAVIDROME_PASSWORD: ' secret  ',
+      NAVISPOT_ACCESS_CODE: '  a-long-access-code ',
+      LIDARR_URL: ' http://lidarr:8686 ',
+      LIDARR_API_KEY: ' key ',
+      NAVISPOT_DATA_DIR: ' /var/lib/navispot ',
+    });
+
+    expect(config).toEqual({
+      enabled: true,
+      navidrome: { url: 'http://navidrome:4533', username: 'jack', password: 'secret' },
+      lidarr: { url: 'http://lidarr:8686', apiKey: 'key' },
+      accessCode: 'a-long-access-code',
+      dataDir: '/var/lib/navispot',
+    });
+  });
+});

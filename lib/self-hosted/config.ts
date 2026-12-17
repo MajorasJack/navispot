@@ -1,0 +1,110 @@
+import path from 'node:path';
+
+export interface NavidromeConnection {
+  url: string;
+  username: string;
+  password: string;
+}
+
+export interface LidarrConnection {
+  url: string;
+  apiKey: string;
+}
+
+export type SelfHostedConfig =
+  | { enabled: false; problem?: string }
+  | {
+      enabled: true;
+      navidrome: NavidromeConnection;
+      lidarr: LidarrConnection | null;
+      accessCode: string;
+      dataDir: string;
+    };
+
+export const MIN_ACCESS_CODE_LENGTH = 12;
+
+const NAVIDROME_VARIABLES = ['NAVIDROME_URL', 'NAVIDROME_USERNAME', 'NAVIDROME_PASSWORD'] as const;
+
+const readValue = (env: Record<string, string | undefined>, name: string): string =>
+  env[name]?.trim() ?? '';
+
+const stripTrailingSlashes = (url: string): string => url.replace(/\/+$/, '');
+
+const isHttpUrl = (value: string): boolean => {
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Reads the self-hosted configuration from the given environment.
+ *
+ * Self-hosted mode is enabled only when the three Navidrome variables and
+ * NAVISPOT_ACCESS_CODE are all valid. A partial or invalid setup returns a
+ * plain-English `problem`; no Navidrome variables at all returns no problem.
+ * Lidarr is optional and enabled only when both of its variables are set.
+ */
+export const readSelfHostedConfig = (
+  env: Record<string, string | undefined>,
+  cwd: string = process.cwd(),
+): SelfHostedConfig => {
+  const navidromeUrl = readValue(env, 'NAVIDROME_URL');
+  const navidromeUsername = readValue(env, 'NAVIDROME_USERNAME');
+  const navidromePassword = readValue(env, 'NAVIDROME_PASSWORD');
+  const accessCode = readValue(env, 'NAVISPOT_ACCESS_CODE');
+
+  const navidromeValues = [navidromeUrl, navidromeUsername, navidromePassword];
+  if (navidromeValues.every((value) => value === '')) {
+    return { enabled: false };
+  }
+
+  const missingNavidrome = NAVIDROME_VARIABLES.filter((_, index) => navidromeValues[index] === '');
+  if (missingNavidrome.length > 0) {
+    return {
+      enabled: false,
+      problem: `Self-hosted mode needs all of NAVIDROME_URL, NAVIDROME_USERNAME and NAVIDROME_PASSWORD. Missing: ${missingNavidrome.join(', ')}.`,
+    };
+  }
+
+  if (!isHttpUrl(navidromeUrl)) {
+    return {
+      enabled: false,
+      problem: 'NAVIDROME_URL must start with http:// or https://.',
+    };
+  }
+
+  if (accessCode === '') {
+    return {
+      enabled: false,
+      problem: 'Self-hosted mode needs NAVISPOT_ACCESS_CODE to be set.',
+    };
+  }
+
+  if (accessCode.length < MIN_ACCESS_CODE_LENGTH) {
+    return {
+      enabled: false,
+      problem: `NAVISPOT_ACCESS_CODE must be at least ${MIN_ACCESS_CODE_LENGTH} characters long.`,
+    };
+  }
+
+  const lidarrUrl = readValue(env, 'LIDARR_URL');
+  const lidarrApiKey = readValue(env, 'LIDARR_API_KEY');
+  const dataDirectory = readValue(env, 'NAVISPOT_DATA_DIR');
+
+  return {
+    enabled: true,
+    navidrome: {
+      url: stripTrailingSlashes(navidromeUrl),
+      username: navidromeUsername,
+      password: navidromePassword,
+    },
+    lidarr:
+      lidarrUrl !== '' && lidarrApiKey !== ''
+        ? { url: stripTrailingSlashes(lidarrUrl), apiKey: lidarrApiKey }
+        : null,
+    accessCode,
+    dataDir: dataDirectory !== '' ? dataDirectory : path.join(cwd, 'data'),
+  };
+};
