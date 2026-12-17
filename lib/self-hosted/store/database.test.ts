@@ -1,0 +1,106 @@
+// @vitest-environment node
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DATABASE_FILE_NAME, openDatabase } from './database'
+import { MIGRATIONS } from './migrations'
+
+describe('openDatabase', () => {
+  let temporaryDirectory: string
+  const openDatabases: DatabaseSync[] = []
+
+  const open = (filePath: string): DatabaseSync => {
+    const database = openDatabase(filePath)
+    openDatabases.push(database)
+    return database
+  }
+
+  beforeEach(() => {
+    temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'navispot-store-'))
+  })
+
+  afterEach(() => {
+    openDatabases.splice(0).forEach((database) => {
+      if (database.isOpen) database.close()
+    })
+    fs.rmSync(temporaryDirectory, { recursive: true, force: true })
+  })
+
+  const insertPlaylist = (database: DatabaseSync, playlistId: string): void => {
+    database
+      .prepare('INSERT INTO synced_playlists (spotify_playlist_id, name, snapshot_at) VALUES (?, ?, ?)')
+      .run(playlistId, 'Playlist', new Date().toISOString())
+  }
+
+  const insertTrack = (database: DatabaseSync, playlistId: string, state: string): void => {
+    database
+      .prepare(
+        'INSERT INTO playlist_tracks (spotify_playlist_id, position, spotify_track_id, title, artist, album, duration_ms, state) VALUES (?, 0, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(playlistId, 'track-1', 'Title', 'Artist', 'Album', 1000, state)
+  }
+
+  it('creates every table on a new database', () => {
+    const database = open(':memory:')
+
+    const tableNames = (
+      database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]
+    ).map((row) => row.name)
+
+    expect(tableNames).toEqual(
+      expect.arrayContaining(['synced_playlists', 'release_requests', 'playlist_tracks'])
+    )
+  })
+
+  it('sets user_version to the number of migrations', () => {
+    const database = open(':memory:')
+
+    const row = database.prepare('PRAGMA user_version').get() as { user_version: number }
+
+    expect(row.user_version).toBe(MIGRATIONS.length)
+  })
+
+  it('does not re-run migrations when reopened', () => {
+    const filePath = path.join(temporaryDirectory, DATABASE_FILE_NAME)
+    const firstConnection = open(filePath)
+    insertPlaylist(firstConnection, 'playlist-1')
+    firstConnection.close()
+
+    const secondConnection = open(filePath)
+
+    const count = secondConnection.prepare('SELECT COUNT(*) AS total FROM synced_playlists').get() as {
+      total: number
+    }
+    expect(count.total).toBe(1)
+  })
+
+  it('creates the parent directory when missing', () => {
+    const filePath = path.join(temporaryDirectory, 'nested', 'data', DATABASE_FILE_NAME)
+
+    open(filePath)
+
+    expect(fs.existsSync(filePath)).toBe(true)
+  })
+
+  it('rejects a track state outside the allowed values', () => {
+    const database = open(':memory:')
+    insertPlaylist(database, 'playlist-1')
+
+    expect(() => insertTrack(database, 'playlist-1', 'bogus')).toThrow()
+  })
+
+  it("deletes a playlist's tracks when the playlist is deleted", () => {
+    const database = open(':memory:')
+    insertPlaylist(database, 'playlist-1')
+    insertTrack(database, 'playlist-1', 'matched')
+
+    database.prepare('DELETE FROM synced_playlists WHERE spotify_playlist_id = ?').run('playlist-1')
+
+    const count = database.prepare('SELECT COUNT(*) AS total FROM playlist_tracks').get() as {
+      total: number
+    }
+    expect(count.total).toBe(0)
+  })
+})
