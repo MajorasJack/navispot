@@ -1,0 +1,56 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { renderHook, act, waitFor } from '@testing-library/react';
+import { ACCESS_CODE_STORAGE_KEY, useSelfHostedStatus } from './useSelfHostedStatus';
+
+const jsonResponse = (body: unknown): Response =>
+  new Response(JSON.stringify(body), { status: 200 });
+
+describe('useSelfHostedStatus', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => jsonResponse({ enabled: true }));
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fetches status with the stored access code', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'stored-code-123');
+
+    const { result } = renderHook(() => useSelfHostedStatus());
+
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/self-hosted/status');
+    expect(init.headers['X-NaviSpot-Access-Code']).toBe('stored-code-123');
+    expect(result.current.accessCode).toBe('stored-code-123');
+  });
+
+  it('saves the access code and refetches', async () => {
+    const { result } = renderHook(() => useSelfHostedStatus());
+    await waitFor(() => expect(result.current.status).not.toBeNull());
+    fetchMock.mockClear();
+
+    act(() => result.current.saveAccessCode('new-access-code-1'));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][1].headers['X-NaviSpot-Access-Code']).toBe('new-access-code-1');
+    expect(window.localStorage.getItem(ACCESS_CODE_STORAGE_KEY)).toBe('new-access-code-1');
+    expect(result.current.accessCode).toBe('new-access-code-1');
+  });
+
+  it('refetches when refresh is called', async () => {
+    const { result } = renderHook(() => useSelfHostedStatus());
+    await waitFor(() => expect(result.current.status).not.toBeNull());
+    fetchMock.mockClear();
+
+    act(() => result.current.refresh());
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  });
+});
