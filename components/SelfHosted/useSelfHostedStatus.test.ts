@@ -22,7 +22,7 @@ describe('useSelfHostedStatus', () => {
   it('fetches status with the stored access code', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'stored-code-123');
 
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
 
     await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
     const [url, init] = fetchMock.mock.calls[0];
@@ -32,7 +32,7 @@ describe('useSelfHostedStatus', () => {
   });
 
   it('saves the access code and refetches', async () => {
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
     await waitFor(() => expect(result.current.status).not.toBeNull());
     fetchMock.mockClear();
 
@@ -45,7 +45,7 @@ describe('useSelfHostedStatus', () => {
   });
 
   it('refetches when refresh is called', async () => {
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
     await waitFor(() => expect(result.current.status).not.toBeNull());
     fetchMock.mockClear();
 
@@ -57,7 +57,7 @@ describe('useSelfHostedStatus', () => {
   it('reports disabled when the initial request is rejected', async () => {
     fetchMock.mockRejectedValue(new Error('network down'));
 
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
 
     await waitFor(() => expect(result.current.status).toEqual({ enabled: false }));
     expect(result.current.isLoading).toBe(false);
@@ -66,13 +66,13 @@ describe('useSelfHostedStatus', () => {
   it('reports disabled when the initial response is not ok', async () => {
     fetchMock.mockResolvedValue(new Response('{"enabled":true}', { status: 500 }));
 
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
 
     await waitFor(() => expect(result.current.status).toEqual({ enabled: false }));
   });
 
   it('keeps the last known status when a refresh is rejected', async () => {
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
     await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
     fetchMock.mockRejectedValue(new Error('network down'));
 
@@ -83,13 +83,47 @@ describe('useSelfHostedStatus', () => {
   });
 
   it('keeps the last known status when a refresh response is not ok', async () => {
-    const { result } = renderHook(() => useSelfHostedStatus());
+    const { result } = renderHook(() => useSelfHostedStatus(true));
     await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
     fetchMock.mockResolvedValue(new Response('{"enabled":false}', { status: 502 }));
 
     act(() => result.current.refresh());
 
     await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.status).toEqual({ enabled: true });
+  });
+
+  it('does not fetch status while inactive', async () => {
+    const { result } = renderHook(() => useSelfHostedStatus(false));
+
+    await act(async () => {});
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.status).toBeNull();
+  });
+
+  it('fetches status once each time it becomes active', async () => {
+    const { result, rerender } = renderHook(({ isActive }) => useSelfHostedStatus(isActive), {
+      initialProps: { isActive: true },
+    });
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
+
+    rerender({ isActive: false });
+    rerender({ isActive: true });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the last known status while inactive', async () => {
+    const { result, rerender } = renderHook(({ isActive }) => useSelfHostedStatus(isActive), {
+      initialProps: { isActive: true },
+    });
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
+
+    rerender({ isActive: false });
+
     expect(result.current.status).toEqual({ enabled: true });
   });
 });

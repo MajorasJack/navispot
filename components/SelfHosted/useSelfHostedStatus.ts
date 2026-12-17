@@ -26,15 +26,20 @@ export interface SelfHostedStatusState {
 
 /**
  * Loads the self-hosted status from the server, sending the stored access code.
- * The status is refetched when the code changes or `refresh` is called.
+ *
+ * Nothing is fetched while `isActive` is false. The status is fetched each time `isActive`
+ * becomes true, and again when the code changes or `refresh` is called. A failed request keeps
+ * the last known status.
  */
-export const useSelfHostedStatus = (): SelfHostedStatusState => {
+export const useSelfHostedStatus = (isActive: boolean): SelfHostedStatusState => {
   const [status, setStatus] = useState<SelfHostedStatus | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [accessCode, setAccessCode] = useState<string>(readStoredAccessCode)
   const [refreshCount, setRefreshCount] = useState<number>(0)
 
   useEffect(() => {
+    if (!isActive) return
+
     const abortController = new AbortController()
     fetch(STATUS_ENDPOINT, {
       headers: accessCode ? { [ACCESS_CODE_HEADER]: accessCode } : {},
@@ -56,7 +61,7 @@ export const useSelfHostedStatus = (): SelfHostedStatusState => {
       })
 
     return () => abortController.abort()
-  }, [accessCode, refreshCount])
+  }, [isActive, accessCode, refreshCount])
 
   const saveAccessCode = useCallback((code: string): void => {
     try {

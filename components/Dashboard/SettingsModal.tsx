@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
+import React, { useState } from "react"
 import { NavidromeApiClient } from "@/lib/navidrome/client"
 import { useAuth } from "@/lib/auth/auth-context"
 import {
@@ -50,15 +50,10 @@ export function SettingsModal({
   const [selectedSection, setActiveSection] = useState<SettingsSection>("data")
   const [showConfirm, setShowConfirm] = useState(false)
   const [status, setStatus] = useState<ActionStatus>({ kind: "idle" })
-  const selfHosted = useSelfHostedStatus()
-  const { refresh: refreshSelfHostedStatus } = selfHosted
+  const selfHosted = useSelfHostedStatus(isOpen)
   const isSelfHosted = selfHosted.status?.enabled === true
   const activeSection: SettingsSection =
     selectedSection === "self-hosted" && !isSelfHosted ? "data" : selectedSection
-
-  useEffect(() => {
-    if (isOpen) refreshSelfHostedStatus()
-  }, [isOpen, refreshSelfHostedStatus])
 
   const isConnected =
     navidrome.isConnected &&

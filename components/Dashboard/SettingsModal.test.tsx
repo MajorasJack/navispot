@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { SettingsModal } from './SettingsModal';
 
 vi.mock('@/lib/auth/auth-context', () => ({
@@ -11,19 +11,20 @@ vi.mock('@/lib/auth/auth-context', () => ({
 const jsonResponse = (body: unknown): Response =>
   new Response(JSON.stringify(body), { status: 200 });
 
-const renderModal = () =>
-  render(
-    <SettingsModal
-      isOpen
-      onClose={() => {}}
-      layout="default"
-      onLayoutChange={() => {}}
-      forceExportPlaylists={false}
-      onForceExportChange={() => {}}
-      exportPlaylistsAsPublic={false}
-      onExportPlaylistsAsPublicChange={() => {}}
-    />,
-  );
+const modal = (isOpen: boolean) => (
+  <SettingsModal
+    isOpen={isOpen}
+    onClose={() => {}}
+    layout="default"
+    onLayoutChange={() => {}}
+    forceExportPlaylists={false}
+    onForceExportChange={() => {}}
+    exportPlaylistsAsPublic={false}
+    onExportPlaylistsAsPublicChange={() => {}}
+  />
+);
+
+const renderModal = (isOpen: boolean = true) => render(modal(isOpen));
 
 describe('SettingsModal self-hosted tab', () => {
   beforeEach(() => {
@@ -61,24 +62,37 @@ describe('SettingsModal self-hosted tab', () => {
     expect(screen.getByRole('tab', { name: 'Self-hosted' }).getAttribute('aria-selected')).toBe('true');
     responseBody = { enabled: false };
 
-    const closedModal = (isOpen: boolean) => (
-      <SettingsModal
-        isOpen={isOpen}
-        onClose={() => {}}
-        layout="default"
-        onLayoutChange={() => {}}
-        forceExportPlaylists={false}
-        onForceExportChange={() => {}}
-        exportPlaylistsAsPublic={false}
-        onExportPlaylistsAsPublicChange={() => {}}
-      />
-    );
-    rerender(closedModal(false));
-    rerender(closedModal(true));
+    rerender(modal(false));
+    rerender(modal(true));
 
     await waitFor(() =>
       expect(screen.getByRole('tab', { name: 'Data' }).getAttribute('aria-selected')).toBe('true'),
     );
     expect(screen.queryByRole('tab', { name: 'Self-hosted' })).toBeNull();
+  });
+
+  it('does not fetch the status while the modal is closed', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ enabled: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderModal(false);
+    await act(async () => {});
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('fetches the status once each time the modal opens', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ enabled: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { rerender } = renderModal(false);
+
+    rerender(modal(true));
+    await screen.findByRole('tab', { name: 'Self-hosted' });
+    rerender(modal(false));
+    rerender(modal(true));
+    await screen.findByRole('tab', { name: 'Self-hosted' });
+    await act(async () => {});
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

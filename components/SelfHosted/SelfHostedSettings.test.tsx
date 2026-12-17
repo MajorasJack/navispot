@@ -16,7 +16,7 @@ const stubStatus = (body: unknown): void => {
   vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(body)));
 };
 
-const Harness = () => <SelfHostedSettings {...useSelfHostedStatus()} />;
+const Harness = () => <SelfHostedSettings {...useSelfHostedStatus(true)} />;
 
 describe('SelfHostedSettings', () => {
   beforeEach(() => {
