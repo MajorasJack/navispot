@@ -163,7 +163,8 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 
 - The mode is on only when all four of `NAVIDROME_URL`, `NAVIDROME_USERNAME`, `NAVIDROME_PASSWORD` and `NAVISPOT_ACCESS_CODE` are set.
 - The Navidrome account must be an admin, so NaviSpot can start library scans.
-- State is stored in `data/navispot.db`. Docker Compose mounts `./data` to `/app/data`; keep it to retain state across restarts.
+- In Docker the store (`navispot.db`) lives in the `navispot-data` volume, mounted at `/app/data`; keep the volume to retain state across restarts. Under `next dev` or `next start` it lives in `./data`.
+- `NAVISPOT_DATA_DIR` changes the location; in Docker it must stay inside the mounted `/app/data`.
 - Enter the access code in **Settings → Self-hosted** to see the connection checks.
 
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
