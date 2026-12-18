@@ -6,7 +6,18 @@ import type { SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import type { LidarrCheck } from '@/lib/self-hosted/types';
 
 vi.mock('@/components/SelfHosted/LidarrReviewDialog', () => ({
-  LidarrReviewDialog: ({ playlistName }: { playlistName: string }) => <div role="dialog" aria-label={`Review ${playlistName}`} />,
+  LidarrReviewDialog: ({ playlistName, onRequested, onClose }: { playlistName: string; onRequested: () => void; onClose: () => void }) => (
+    <div role="dialog" aria-label={`Review ${playlistName}`}>
+      <button
+        onClick={() => {
+          onRequested();
+          onClose();
+        }}
+      >
+        Confirm review
+      </button>
+    </div>
+  ),
 }));
 
 const noop = (): void => {};
@@ -120,5 +131,20 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
 
     expect(screen.getByRole('dialog', { name: 'Review Road Trip' })).toBeTruthy();
+  });
+
+  it('uses the singular label for one missing song', () => {
+    renderPanel([exportedRow({ unmatched: 1 })], selfHosted(authorisedLidarr));
+
+    expect(screen.getByRole('button', { name: 'Find 1 missing song in Lidarr' })).toBeTruthy();
+  });
+
+  it('hides the button for the rest of the session once the songs are requested', () => {
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+    fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm review' }));
+
+    expect(screen.queryByRole('button', { name: /missing songs? in Lidarr/ })).toBeNull();
   });
 });

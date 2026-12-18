@@ -11,6 +11,10 @@ export const RESOLVE_BATCH_SIZE = 20
 /** The most items the server accepts in one requests submission. */
 export const REQUEST_BATCH_SIZE = 200
 
+/** Formats a count with the singular or plural noun, as in "1 song" or "3 songs". */
+export const countOf = (count: number, singular: string, plural: string = `${singular}s`): string =>
+  `${count} ${count === 1 ? singular : plural}`
+
 export type ReviewPhase = "loading" | "resolving" | "ready"
 
 export interface ReviewSong {
@@ -44,6 +48,7 @@ export interface LidarrReview {
   notFound: UnresolvedSong[]
   error: string | null
   isSubmitting: boolean
+  isSwitching: boolean
   tickedCount: number
   toggleRow: (foreignAlbumId: string) => void
   switchMode: (foreignAlbumId: string, mode: ReleaseMode) => Promise<void>
@@ -241,6 +246,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
     notFound,
     error,
     isSubmitting,
+    isSwitching: switchingAlbumIds.size > 0,
     tickedCount: rows.filter((row) => row.isTicked).length,
     toggleRow,
     switchMode,

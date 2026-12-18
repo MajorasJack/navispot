@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react"
 import { useToast } from "@/components/Toast"
-import { useLidarrReview, type ReviewRow } from "@/components/SelfHosted/useLidarrReview"
+import { countOf, useLidarrReview, type ReviewRow } from "@/components/SelfHosted/useLidarrReview"
 import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
 
 export interface LidarrReviewDialogProps {
@@ -10,6 +10,7 @@ export interface LidarrReviewDialogProps {
   playlistName: string
   accessCode: string
   onClose: () => void
+  onRequested?: () => void
 }
 
 const MODE_LABELS: Record<ReleaseMode, string> = {
@@ -43,7 +44,7 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
       type="checkbox"
       checked={row.isTicked}
       onChange={onToggle}
-      disabled={isDisabled}
+      disabled={isDisabled || row.isSwitching}
       aria-label={`Request ${row.albumTitle}`}
       className="mt-1 rounded border-zinc-300 dark:border-zinc-600"
     />
@@ -95,6 +96,7 @@ export function LidarrReviewDialog({
   playlistName,
   accessCode,
   onClose,
+  onRequested,
 }: LidarrReviewDialogProps): React.JSX.Element {
   const toast = useToast()
   const review = useLidarrReview({ spotifyPlaylistId, accessCode })
@@ -116,7 +118,8 @@ export function LidarrReviewDialog({
   const handleConfirm = async (): Promise<void> => {
     const requestIds = await review.submit()
     if (requestIds === null) return
-    toast.showSuccess(`Asked Lidarr for ${requestIds.length} releases`)
+    toast.showSuccess(`Asked Lidarr for ${countOf(requestIds.length, "release")}`)
+    onRequested?.()
     onClose()
   }
 
@@ -162,7 +165,7 @@ export function LidarrReviewDialog({
           {review.phase === "resolving" && (
             <div aria-live="polite" className="space-y-2">
               <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                {`Looking up ${review.progress.done} of ${review.progress.total} songs…`}
+                {`Looking up ${review.progress.done} of ${countOf(review.progress.total, "song")}…`}
               </p>
               <div className="h-2 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
                 <div
@@ -227,10 +230,10 @@ export function LidarrReviewDialog({
           <button
             type="button"
             onClick={() => void handleConfirm()}
-            disabled={isBusy || review.tickedCount === 0}
+            disabled={isBusy || review.isSwitching || review.tickedCount === 0}
             className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 dark:bg-green-600 dark:hover:bg-green-500 rounded-lg transition-colors cursor-pointer hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:shadow-none"
           >
-            {`Request ${review.tickedCount} releases`}
+            {`Request ${countOf(review.tickedCount, "release")}`}
           </button>
         </div>
       </div>

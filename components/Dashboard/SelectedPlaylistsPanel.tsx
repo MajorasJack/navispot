@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from "react"
 import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
-import { useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
+import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
 import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
 
 export interface SelectedPlaylist {
@@ -61,9 +61,17 @@ export function SelectedPlaylistsPanel({
   const [reviewedPlaylist, setReviewedPlaylist] = useState<SelectedPlaylist | null>(null)
   const canFindMissingSongs = isLidarrAuthorised(serverSync) && !isExporting
   const syncedNotFoundCounts = useSyncedNotFoundCounts(canFindMissingSongs, serverSync?.accessCode ?? "")
+  const [requestedPlaylistIds, setRequestedPlaylistIds] = useState<ReadonlySet<string>>(new Set())
   const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
-  const missingSongCount = (playlist: SelectedPlaylist): number =>
-    playlist.isServerExport ? playlist.unmatched : (syncedNotFoundCounts.get(playlist.id) ?? 0)
+  const markReviewedPlaylistRequested = useCallback(
+    (): void =>
+      setRequestedPlaylistIds((current) => (reviewedPlaylist ? new Set(current).add(reviewedPlaylist.id) : current)),
+    [reviewedPlaylist],
+  )
+  const missingSongCount = (playlist: SelectedPlaylist): number => {
+    if (requestedPlaylistIds.has(playlist.id)) return 0
+    return playlist.isServerExport ? playlist.unmatched : (syncedNotFoundCounts.get(playlist.id) ?? 0)
+  }
 
   const allChecked =
     selectedPlaylists.length > 0 &&
@@ -157,7 +165,7 @@ export function SelectedPlaylistsPanel({
                       }}
                       className="mt-1 block text-left text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer"
                     >
-                      {`Find ${missingSongCount(playlist)} missing songs in Lidarr`}
+                      {`Find ${countOf(missingSongCount(playlist), "missing song", "missing songs")} in Lidarr`}
                     </button>
                   )}
                 </td>
@@ -202,6 +210,7 @@ export function SelectedPlaylistsPanel({
           playlistName={reviewedPlaylist.name}
           accessCode={serverSync.accessCode}
           onClose={closeReview}
+          onRequested={markReviewedPlaylistRequested}
         />
       )}
     </div>

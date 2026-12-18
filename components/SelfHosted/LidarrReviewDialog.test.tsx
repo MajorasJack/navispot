@@ -59,9 +59,10 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
 });
 
 const onClose = vi.fn();
+const onRequested = vi.fn();
 
 const renderDialog = () =>
-  render(<LidarrReviewDialog spotifyPlaylistId="playlist-1" playlistName="Road Trip" accessCode="secret-code" onClose={onClose} />);
+  render(<LidarrReviewDialog spotifyPlaylistId="playlist-1" playlistName="Road Trip" accessCode="secret-code" onClose={onClose} onRequested={onRequested} />);
 
 describe('LidarrReviewDialog', () => {
   beforeEach(() => {
@@ -70,6 +71,7 @@ describe('LidarrReviewDialog', () => {
     submitMock.mockReset();
     showSuccess.mockReset();
     onClose.mockReset();
+    onRequested.mockReset();
   });
 
   it('shows how many songs it has looked up while resolving', async () => {
@@ -132,10 +134,10 @@ describe('LidarrReviewDialog', () => {
     submitMock.mockResolvedValue({ requestIds: [3], linkedTracks: 1 });
     renderDialog();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Request 1 releases' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Request 1 release' }));
 
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(showSuccess).toHaveBeenCalledWith('Asked Lidarr for 1 releases');
+    expect(showSuccess).toHaveBeenCalledWith('Asked Lidarr for 1 release');
   });
 
   it('shows the server error and stays open when the request fails', async () => {
@@ -144,7 +146,7 @@ describe('LidarrReviewDialog', () => {
     submitMock.mockRejectedValue(new Error('Could not save the requests'));
     renderDialog();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Request 1 releases' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Request 1 release' }));
 
     expect((await screen.findByRole('alert')).textContent).toContain('Could not save the requests');
     expect(onClose).not.toHaveBeenCalled();
@@ -177,5 +179,51 @@ describe('LidarrReviewDialog', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Just the single' }));
 
     expect(await screen.findByRole('group', { name: 'Title single-a' })).toBeTruthy();
+  });
+
+  it('shows the singular progress copy for one song', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockReturnValue(new Promise(() => {}));
+
+    renderDialog();
+
+    expect(await screen.findByText('Looking up 0 of 1 song…')).toBeTruthy();
+  });
+
+  it('confirms several releases with plural copy and reports the request', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
+    resolveMock.mockResolvedValue([resolvedOn(0, 'album-a'), resolvedOn(1, 'album-b')]);
+    submitMock.mockResolvedValue({ requestIds: [3, 4], linkedTracks: 2 });
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Request 2 releases' }));
+
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(showSuccess).toHaveBeenCalledWith('Asked Lidarr for 2 releases');
+    expect(onRequested).toHaveBeenCalled();
+  });
+
+  it('disables Confirm and the switching row\'s checkbox while a row switches mode', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValueOnce([resolvedOn(0, 'album-a')]).mockReturnValueOnce(new Promise(() => {}));
+    renderDialog();
+    const row = await screen.findByRole('group', { name: 'Title album-a' });
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Just the single' }));
+
+    await vi.waitFor(() => expect((within(row).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true));
+    expect((screen.getByRole('button', { name: 'Request 1 release' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps other rows\' checkboxes enabled while one row switches mode', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
+    resolveMock.mockResolvedValueOnce([resolvedOn(0, 'album-a'), resolvedOn(1, 'album-b')]).mockReturnValueOnce(new Promise(() => {}));
+    renderDialog();
+    const switchingRow = await screen.findByRole('group', { name: 'Title album-a' });
+
+    fireEvent.click(within(switchingRow).getByRole('button', { name: 'Just the single' }));
+
+    await vi.waitFor(() => expect((within(switchingRow).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true));
+    expect((within(screen.getByRole('group', { name: 'Title album-b' })).getByRole('checkbox') as HTMLInputElement).disabled).toBe(false);
   });
 });
