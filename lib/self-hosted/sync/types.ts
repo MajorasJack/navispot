@@ -29,3 +29,5 @@ export interface SyncedPlaylistSummary {
   total: number;
   counts: Record<TrackState | 'pending', number>;
 }
+
+export type ReleaseMode = 'full-release' | 'single';
