@@ -28,11 +28,11 @@ const reportTickError =
 
 const runTick = async (): Promise<void> => {};
 
-const openStore = (dataDir: string): Pick<SelfHostedRuntime, 'database' | 'storeError'> => {
+const openStore = (config: SelfHostedRuntime['config']): Pick<SelfHostedRuntime, 'database' | 'storeError'> => {
   try {
-    return { database: openDatabase(path.join(dataDir, DATABASE_FILE_NAME)), storeError: null };
+    return { database: openDatabase(path.join(config.dataDir, DATABASE_FILE_NAME)), storeError: null };
   } catch (error) {
-    return { database: null, storeError: describeError(error) };
+    return { database: null, storeError: redactSecrets(describeError(error), selfHostedSecrets(config)) };
   }
 };
 
@@ -53,7 +53,7 @@ export const startSelfHostedRuntime = (config: SelfHostedConfig): SelfHostedRunt
   const existingRuntime = getSelfHostedRuntime();
   if (existingRuntime) return existingRuntime;
 
-  const { database, storeError } = openStore(config.dataDir);
+  const { database, storeError } = openStore(config);
   const reconciler = database
     ? createReconciler({ intervalMs: RECONCILER_INTERVAL_MS, runTick, onError: reportTickError(config) })
     : null;

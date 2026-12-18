@@ -32,7 +32,12 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
 
 const syncRequest = (accessCode: string, clientAddress: string = randomText('client')): Request =>
   new Request('http://localhost/api/self-hosted/sync', {
-    headers: { [ACCESS_CODE_HEADER]: accessCode, 'x-forwarded-for': `${clientAddress}, 10.0.0.1` },
+    headers: { [ACCESS_CODE_HEADER]: accessCode, 'x-forwarded-for': `${randomText('spoofed')}, ${clientAddress}` },
+  });
+
+const forwardedRequest = (accessCode: string, forwardedFor: string): Request =>
+  new Request('http://localhost/api/self-hosted/sync', {
+    headers: { [ACCESS_CODE_HEADER]: accessCode, 'x-forwarded-for': forwardedFor },
   });
 
 const asResponse = (result: Awaited<ReturnType<typeof authoriseSelfHostedRequest>>): Response => {
@@ -107,6 +112,38 @@ describe('authoriseSelfHostedRequest', () => {
     const result = await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, randomText('client')));
 
     expect(result).toEqual({ runtime, database: fakeDatabase });
+  });
+
+  it('keys clients by the last X-Forwarded-For entry', async () => {
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await authoriseSelfHostedRequest(forwardedRequest(randomText('wrong-code'), '1.1.1.1, 2.2.2.2'));
+    }
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await authoriseSelfHostedRequest(forwardedRequest(randomText('wrong-code'), '9.9.9.9, 2.2.2.2'));
+    }
+
+    const response = asResponse(
+      await authoriseSelfHostedRequest(forwardedRequest(randomText('wrong-code'), '5.5.5.5, 2.2.2.2')),
+    );
+
+    expect(response.status).toBe(429);
+  });
+
+  it('does not let a spoofed first X-Forwarded-For entry reset a lockout', async () => {
+    const runtime = buildRuntime();
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    const clientAddress = randomText('client');
+    await failRepeatedly(clientAddress, 10);
+
+    await authoriseSelfHostedRequest(forwardedRequest(runtime.config.accessCode, randomText('spoofed')));
+    const response = asResponse(
+      await authoriseSelfHostedRequest(
+        forwardedRequest(runtime.config.accessCode, `${randomText('spoofed')}, ${clientAddress}`),
+      ),
+    );
+
+    expect(response.status).toBe(429);
   });
 
   it('keeps refusing a right code after lockout until the window passes', async () => {

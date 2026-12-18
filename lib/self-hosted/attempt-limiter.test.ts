@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { ACCESS_CODE_MAX_FAILURES, ACCESS_CODE_WINDOW_MS, createAttemptLimiter } from './attempt-limiter';
+import {
+  ACCESS_CODE_MAX_FAILURES,
+  ACCESS_CODE_MAX_TRACKED_CLIENTS,
+  ACCESS_CODE_WINDOW_MS,
+  createAttemptLimiter,
+} from './attempt-limiter';
 
 const createClock = (): { now: () => number; advance: (milliseconds: number) => void } => {
   let currentTime = Date.UTC(2026, 11, 18, 9, 0);
@@ -22,6 +27,36 @@ describe('createAttemptLimiter', () => {
   it('uses ten failures within fifteen minutes for the access code', () => {
     expect(ACCESS_CODE_MAX_FAILURES).toBe(10);
     expect(ACCESS_CODE_WINDOW_MS).toBe(15 * 60_000);
+  });
+
+  it('tracks at most one thousand clients before sweeping', () => {
+    expect(ACCESS_CODE_MAX_TRACKED_CLIENTS).toBe(1_000);
+  });
+
+  it('sweeps clients whose failures have expired once more than the cap are tracked', () => {
+    const clock = createClock();
+    const limiter = createLimiter(clock);
+    Array.from({ length: ACCESS_CODE_MAX_TRACKED_CLIENTS + 1 }).forEach((_, index) =>
+      limiter.recordFailure(`expired-client-${index}`),
+    );
+    clock.advance(ACCESS_CODE_WINDOW_MS);
+
+    limiter.recordFailure('new-client');
+
+    expect(limiter.trackedClientCount()).toBeLessThanOrEqual(ACCESS_CODE_MAX_TRACKED_CLIENTS);
+  });
+
+  it('keeps clients with recent failures when sweeping', () => {
+    const clock = createClock();
+    const limiter = createLimiter(clock);
+    recordFailures(limiter, 'locked-client', 10);
+    Array.from({ length: ACCESS_CODE_MAX_TRACKED_CLIENTS + 1 }).forEach((_, index) =>
+      limiter.recordFailure(`client-${index}`),
+    );
+
+    limiter.recordFailure('new-client');
+
+    expect(limiter.isLocked('locked-client')).toBe(true);
   });
 
   it('locks a key after ten failures within the window', () => {

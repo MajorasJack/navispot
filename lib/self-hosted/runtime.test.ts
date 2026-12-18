@@ -63,6 +63,19 @@ describe('startSelfHostedRuntime', () => {
     });
   });
 
+  it('redacts secrets in the store error', () => {
+    const regularFile = path.join(temporaryDirectory, 'not-a-directory');
+    fs.writeFileSync(regularFile, '');
+    const config = enabledConfig(temporaryDirectory);
+    if (!config.enabled) throw new Error('Expected an enabled config');
+    config.dataDir = path.join(regularFile, config.navidrome.password);
+
+    const runtime = startSelfHostedRuntime(config);
+
+    expect(runtime?.storeError).toContain('[redacted]');
+    expect(runtime?.storeError).not.toContain(config.navidrome.password);
+  });
+
   it('opens the database in the data directory', () => {
     const dataDir = path.join(temporaryDirectory, 'data');
 

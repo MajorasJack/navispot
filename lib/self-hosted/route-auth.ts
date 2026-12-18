@@ -28,8 +28,20 @@ const accessCodeLimiter = (): AttemptLimiter =>
     windowMs: ACCESS_CODE_WINDOW_MS,
   }));
 
+/**
+ * Returns the limiter key for the request's client: the last non-empty `X-Forwarded-For` entry, else
+ * `X-Real-IP`, else `local`. Earlier entries are supplied by the client and cannot be trusted. Behind an
+ * appending reverse proxy (or Next itself, which appends the socket address), the last entry is the client
+ * address that proxy saw.
+ */
 const clientKey = (request: Request): string =>
-  request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-real-ip')?.trim() || 'local';
+  request.headers
+    .get('x-forwarded-for')
+    ?.split(',')
+    .map((entry) => entry.trim())
+    .findLast((entry) => entry !== '') ||
+  request.headers.get('x-real-ip')?.trim() ||
+  'local';
 
 /**
  * Checks the request's access code against the configured code, limiting failed attempts per client.
