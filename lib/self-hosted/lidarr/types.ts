@@ -48,6 +48,7 @@ export interface LidarrAlbum {
   albumType: string
   releaseDate?: string
   monitored: boolean
+  lastSearchTime?: string | null
   statistics?: { trackFileCount: number; trackCount: number; percentOfTracks: number }
   artist: LidarrArtist
 }
