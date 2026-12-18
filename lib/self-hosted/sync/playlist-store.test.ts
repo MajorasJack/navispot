@@ -5,6 +5,7 @@ import { openDatabase } from '../store/database';
 import {
   findDuePlaylistIds,
   getSyncedPlaylist,
+  listPlaylistTracks,
   listSyncedPlaylists,
   loadPlaylistForReconcile,
   markReconcileFailed,
@@ -325,6 +326,32 @@ describe('playlist store', () => {
   describe('getSyncedPlaylist', () => {
     it('returns null for an unknown playlist', () => {
       expect(getSyncedPlaylist(database, randomText('playlist'))).toBeNull();
+    });
+  });
+
+  describe('listPlaylistTracks', () => {
+    it('returns null for an unknown playlist', () => {
+      expect(listPlaylistTracks(database, randomText('playlist'))).toBeNull();
+    });
+
+    it('lists each track in position order with its state and release request', () => {
+      const tracks = [buildTrack(), buildTrack()];
+      const snapshot = buildSnapshot(tracks);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      const releaseRequestId = insertReleaseRequest();
+      linkTrack(snapshot.spotifyPlaylistId, 1, 'wanted', releaseRequestId);
+
+      expect(listPlaylistTracks(database, snapshot.spotifyPlaylistId)).toEqual([
+        { position: 0, title: tracks[0].title, artists: tracks[0].artists, album: tracks[0].album, state: 'not-found', releaseRequestId: null },
+        { position: 1, title: tracks[1].title, artists: tracks[1].artists, album: tracks[1].album, state: 'wanted', releaseRequestId },
+      ]);
+    });
+
+    it('returns an empty list for a playlist without tracks', () => {
+      const snapshot = buildSnapshot([]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+
+      expect(listPlaylistTracks(database, snapshot.spotifyPlaylistId)).toEqual([]);
     });
   });
 

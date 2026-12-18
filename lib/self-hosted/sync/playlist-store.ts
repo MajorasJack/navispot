@@ -2,7 +2,7 @@ import 'server-only';
 import type { DatabaseSync } from 'node:sqlite';
 import { runInTransaction } from '../store/database';
 import { toStoreTimestamp } from '../store/time';
-import type { PlaylistSnapshot, SnapshotTrack, SyncedPlaylistSummary, TrackState } from './types';
+import type { PlaylistSnapshot, PlaylistTrackSummary, SnapshotTrack, SyncedPlaylistSummary, TrackState } from './types';
 
 export type StoredTrack = SnapshotTrack & {
   position: number;
@@ -253,6 +253,32 @@ export const getSyncedPlaylist = (database: DatabaseSync, spotifyPlaylistId: str
       .prepare(`${COUNT_SELECT} WHERE spotify_playlist_id = ? GROUP BY spotify_playlist_id, bucket`)
       .all(spotifyPlaylistId) as unknown as CountRow[]
   );
+};
+
+/**
+ * Lists a synced playlist's tracks in position order, each with its state and the release request it
+ * is linked to, or returns null when the playlist is not stored.
+ */
+export const listPlaylistTracks = (database: DatabaseSync, spotifyPlaylistId: string): PlaylistTrackSummary[] | null => {
+  if (!readPlaylistRow(database, spotifyPlaylistId)) return null;
+
+  return (
+    database
+      .prepare(
+        `SELECT position, title, artists_json, album, state, release_request_id
+         FROM playlist_tracks WHERE spotify_playlist_id = ? ORDER BY position`
+      )
+      .all(spotifyPlaylistId) as unknown as (Pick<TrackRow, 'position' | 'title' | 'artists_json' | 'album' | 'state'> & {
+      release_request_id: number | null;
+    })[]
+  ).map(({ position, title, artists_json, album, state, release_request_id }) => ({
+    position,
+    title,
+    artists: JSON.parse(artists_json) as string[],
+    album,
+    state,
+    releaseRequestId: release_request_id,
+  }));
 };
 
 /**

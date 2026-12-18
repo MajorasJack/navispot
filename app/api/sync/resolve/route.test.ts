@@ -1,0 +1,192 @@
+// @vitest-environment node
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as resolveTracksModule from '@/lib/self-hosted/lidarr/resolve-tracks';
+import type { LidarrAlbum } from '@/lib/self-hosted/lidarr/types';
+import { openDatabase } from '@/lib/self-hosted/store/database';
+import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
+import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store';
+import type { SnapshotTrack, TrackState } from '@/lib/self-hosted/sync/types';
+
+const { authoriseSelfHostedRequest } = vi.hoisted(() => ({ authoriseSelfHostedRequest: vi.fn() }));
+
+vi.mock('@/lib/self-hosted/route-auth', () => ({ authoriseSelfHostedRequest }));
+
+const { POST } = await import('./route');
+
+const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`;
+
+const SAVED_AT = '2026-12-01T10:00:00.000Z';
+const MATCHED_AT = '2026-12-01T11:00:00.000Z';
+
+const buildTrack = (): SnapshotTrack => ({
+  trackKey: randomText('key'),
+  spotifyTrackId: randomText('track'),
+  title: randomText('title'),
+  artists: [randomText('artist')],
+  album: randomText('album'),
+  durationMs: Math.floor(Math.random() * 400_000),
+  isrc: null,
+});
+
+const albumFor = (track: SnapshotTrack): LidarrAlbum => ({
+  title: track.album,
+  foreignAlbumId: randomText('release-group'),
+  albumType: 'Album',
+  monitored: false,
+  artist: { artistName: track.artists[0], foreignArtistId: randomText('artist-id') },
+});
+
+const postResolve = (body: unknown): Request =>
+  new Request('http://localhost/api/sync/resolve', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+const apiKey = randomText('api-key');
+
+let database: DatabaseSync;
+let lookupAlbums: ReturnType<typeof vi.fn>;
+
+const authorise = (lidarr: unknown): void => {
+  const runtime = {
+    config: {
+      enabled: true,
+      navidrome: { url: 'http://navidrome.test', username: randomText('user'), password: randomText('password') },
+      lidarr: { url: 'http://lidarr.test', apiKey },
+      accessCode: randomText('code'),
+    },
+    database,
+    lidarr,
+    reconciler: { wake: vi.fn() },
+  } as unknown as SelfHostedRuntime;
+  authoriseSelfHostedRequest.mockResolvedValue({ runtime, database });
+};
+
+const savePlaylist = (tracks: SnapshotTrack[], states: TrackState[]): string => {
+  const spotifyPlaylistId = randomText('playlist');
+  saveSnapshot(
+    database,
+    { spotifyPlaylistId, name: randomText('name'), spotifySnapshotId: randomText('snapshot'), isPublic: false, tracks },
+    SAVED_AT
+  );
+  recordTrackOutcomes(
+    database,
+    spotifyPlaylistId,
+    SAVED_AT,
+    states.map((state, position) => ({ position, state, navidromeSongId: state === 'matched' ? randomText('song') : null })),
+    MATCHED_AT
+  );
+  return spotifyPlaylistId;
+};
+
+describe('/api/sync/resolve', () => {
+  beforeEach(() => {
+    database = openDatabase(':memory:');
+    lookupAlbums = vi.fn().mockResolvedValue([]);
+    authorise({ lookupAlbums });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    authoriseSelfHostedRequest.mockReset();
+    database.close();
+  });
+
+  it('returns the authorisation response unchanged', async () => {
+    const refusal = Response.json({ error: 'Access code required' }, { status: 401 });
+    authoriseSelfHostedRequest.mockResolvedValue(refusal);
+
+    expect(await POST(postResolve({}))).toBe(refusal);
+  });
+
+  it('answers 409 when Lidarr is not configured', async () => {
+    authorise(null);
+
+    const response = await POST(postResolve({ spotifyPlaylistId: randomText('playlist'), positions: [0], mode: 'single' }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'Lidarr is not configured' });
+  });
+
+  it('answers 400 when the body is not JSON', async () => {
+    const response = await POST(postResolve('{nope'));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Request body must be JSON' });
+  });
+
+  it('answers 400 for more than 20 positions', async () => {
+    const positions = Array.from({ length: 21 }, (_, index) => index);
+
+    const response = await POST(postResolve({ spotifyPlaylistId: randomText('playlist'), positions, mode: 'full-release' }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Resolve at most 20 songs at a time' });
+  });
+
+  it('answers 400 for an unknown mode', async () => {
+    const response = await POST(postResolve({ spotifyPlaylistId: randomText('playlist'), positions: [0], mode: 'album' }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'mode must be full-release or single' });
+  });
+
+  it('answers 404 for a playlist that is not synced', async () => {
+    const response = await POST(postResolve({ spotifyPlaylistId: randomText('playlist'), positions: [0], mode: 'single' }));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Playlist not found' });
+  });
+
+  it('resolves only the missing songs and explains the others', async () => {
+    const tracks = [buildTrack(), buildTrack(), buildTrack()];
+    const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'matched', 'unavailable']);
+    const notFoundAlbum = albumFor(tracks[0]);
+    const unavailableAlbum = albumFor(tracks[2]);
+    lookupAlbums.mockImplementation((term: string) =>
+      Promise.resolve(
+        [notFoundAlbum, unavailableAlbum].filter(({ artist }) => term.includes(artist.artistName))
+      )
+    );
+
+    const response = await POST(postResolve({ spotifyPlaylistId, positions: [2, 1, 9, 0], mode: 'full-release' }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      results: [
+        expect.objectContaining({ position: 2, release: expect.objectContaining({ foreignAlbumId: unavailableAlbum.foreignAlbumId }), error: null }),
+        { position: 1, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing' },
+        { position: 9, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not in this playlist' },
+        expect.objectContaining({ position: 0, release: expect.objectContaining({ foreignAlbumId: notFoundAlbum.foreignAlbumId }), error: null }),
+      ],
+    });
+  });
+
+  it('redacts secrets from per-song errors', async () => {
+    const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
+    vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([
+      { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: `Lidarr refused key ${apiKey}` },
+    ]);
+
+    const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }));
+
+    const { results } = await response.json();
+    expect(results[0].error).toContain('Lidarr refused key');
+    expect(results[0].error).not.toContain(apiKey);
+  });
+
+  it('answers a Lidarr outage as a per-song error rather than a failure', async () => {
+    const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
+    const { LidarrError } = await import('@/lib/self-hosted/lidarr/types');
+    lookupAlbums.mockRejectedValue(new LidarrError('unreachable', 'Lidarr could not be reached'));
+
+    const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not be reached' }],
+    });
+  });
+});

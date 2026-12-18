@@ -64,3 +64,28 @@ export interface RequestItem {
   artistName: string;
   mode: ReleaseMode;
 }
+
+export interface PlaylistTrackSummary {
+  position: number;
+  title: string;
+  artists: string[];
+  album: string;
+  state: TrackState;
+  releaseRequestId: number | null;
+}
+
+export interface ResolvedTrack {
+  position: number;
+  release: {
+    foreignAlbumId: string;
+    albumTitle: string;
+    artistName: string;
+    releaseType: string;
+    year: number | null;
+    inLidarr: boolean;
+    complete: boolean;
+  } | null;
+  foundBy: 'isrc' | 'text' | null;
+  fellBackToAlbum: boolean;
+  error: string | null;
+}
