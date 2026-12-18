@@ -5,9 +5,10 @@ import { fetchPlaylistTracks, resolveMissing, submitRequests } from '@/lib/self-
 import type { PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
 
 const showSuccess = vi.fn();
+const showError = vi.fn();
 
 vi.mock('@/components/Toast', () => ({
-  useToast: () => ({ showSuccess, showError: vi.fn(), showInfo: vi.fn(), showWarning: vi.fn() }),
+  useToast: () => ({ showSuccess, showError, showInfo: vi.fn(), showWarning: vi.fn() }),
 }));
 
 vi.mock('@/lib/self-hosted/lidarr-client', () => ({
@@ -27,6 +28,7 @@ const playlistTrack = (position: number): PlaylistTrackSummary => ({
   album: `Album ${position}`,
   state: 'not-found',
   releaseRequestId: null,
+  lastMatchedAt: '2026-12-18T10:00:00.000Z',
 });
 
 const resolvedOn = (
@@ -70,6 +72,7 @@ describe('LidarrReviewDialog', () => {
     resolveMock.mockReset();
     submitMock.mockReset();
     showSuccess.mockReset();
+    showError.mockReset();
     onClose.mockReset();
     onRequested.mockReset();
   });
@@ -150,6 +153,22 @@ describe('LidarrReviewDialog', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('Could not save the requests');
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('shows an error toast and stays open when nothing was requested', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([resolvedOn(0, 'album-a')]);
+    submitMock.mockResolvedValue({ requestIds: [], linkedTracks: 0 });
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Request 1 release' }));
+
+    await vi.waitFor(() => expect(showError).toHaveBeenCalledWith('Nothing to request: these songs are no longer missing'));
+    expect({ closed: onClose.mock.calls.length, requested: onRequested.mock.calls.length, succeeded: showSuccess.mock.calls.length }).toEqual({
+      closed: 0,
+      requested: 0,
+      succeeded: 0,
+    });
   });
 
   it('closes when Cancel is pressed', async () => {

@@ -73,7 +73,8 @@ const modeOf = (modes: ReadonlyMap<number, ReleaseMode>, position: number): Rele
 /**
  * Drives the review of a synced playlist's missing songs before any of them is requested from Lidarr.
  *
- * On mount it loads the playlist's tracks, takes the ones in state `not-found`, and resolves them as full
+ * On mount it loads the playlist's tracks, takes the ones in state `not-found` that the server has matched at
+ * least once (as the server only requests those), and resolves them as full
  * releases in sequential batches of `RESOLVE_BATCH_SIZE`, reporting progress. Resolved songs are grouped into
  * one row per release (`foreignAlbumId`), ticked unless the release is already downloaded; songs with no
  * release are listed in `notFound`. `switchMode` re-resolves one row's songs in the other mode and regroups
@@ -100,7 +101,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
     const load = async (): Promise<void> => {
       try {
         const missingTracks = (await fetchPlaylistTracks(spotifyPlaylistId, accessCode, controller.signal)).filter(
-          (track) => track.state === "not-found",
+          (track) => track.state === "not-found" && track.lastMatchedAt !== null,
         )
         setSongs(new Map(missingTracks.map(({ position, title, artists }) => [position, { position, title, artists }])))
         setProgress({ done: 0, total: missingTracks.length })

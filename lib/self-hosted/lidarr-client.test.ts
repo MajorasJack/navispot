@@ -13,6 +13,7 @@ const playlistTrack: PlaylistTrackSummary = {
   album: 'Album A',
   state: 'not-found',
   releaseRequestId: null,
+  lastMatchedAt: '2026-12-18T10:00:00.000Z',
 };
 
 const resolvedTrack: ResolvedTrack = {

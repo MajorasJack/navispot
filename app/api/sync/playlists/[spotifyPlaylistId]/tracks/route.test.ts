@@ -77,6 +77,7 @@ describe('/api/sync/playlists/[spotifyPlaylistId]/tracks', () => {
         album,
         state: 'not-found',
         releaseRequestId: null,
+        lastMatchedAt: null,
       })),
     });
   });

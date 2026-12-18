@@ -342,9 +342,17 @@ describe('playlist store', () => {
       linkTrack(snapshot.spotifyPlaylistId, 1, 'wanted', releaseRequestId);
 
       expect(listPlaylistTracks(database, snapshot.spotifyPlaylistId)).toEqual([
-        { position: 0, title: tracks[0].title, artists: tracks[0].artists, album: tracks[0].album, state: 'not-found', releaseRequestId: null },
-        { position: 1, title: tracks[1].title, artists: tracks[1].artists, album: tracks[1].album, state: 'wanted', releaseRequestId },
+        { position: 0, title: tracks[0].title, artists: tracks[0].artists, album: tracks[0].album, state: 'not-found', releaseRequestId: null, lastMatchedAt: null },
+        { position: 1, title: tracks[1].title, artists: tracks[1].artists, album: tracks[1].album, state: 'wanted', releaseRequestId, lastMatchedAt: null },
       ]);
+    });
+
+    it('gives the time each track was last matched', () => {
+      const snapshot = buildSnapshot([buildTrack(), buildTrack()]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      recordTrackOutcomes(database, snapshot.spotifyPlaylistId, FIRST_SAVE, [{ position: 1, state: 'not-found', navidromeSongId: null }], MATCHED_AT);
+
+      expect(listPlaylistTracks(database, snapshot.spotifyPlaylistId)?.map(({ lastMatchedAt }) => lastMatchedAt)).toEqual([null, MATCHED_AT]);
     });
 
     it('returns an empty list for a playlist without tracks', () => {

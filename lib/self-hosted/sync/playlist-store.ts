@@ -256,8 +256,9 @@ export const getSyncedPlaylist = (database: DatabaseSync, spotifyPlaylistId: str
 };
 
 /**
- * Lists a synced playlist's tracks in position order, each with its state and the release request it
- * is linked to, or returns null when the playlist is not stored.
+ * Lists a synced playlist's tracks in position order, each with its state, the release request it
+ * is linked to and when it was last matched (null while it is still pending), or returns null when
+ * the playlist is not stored.
  */
 export const listPlaylistTracks = (database: DatabaseSync, spotifyPlaylistId: string): PlaylistTrackSummary[] | null => {
   if (!readPlaylistRow(database, spotifyPlaylistId)) return null;
@@ -265,19 +266,20 @@ export const listPlaylistTracks = (database: DatabaseSync, spotifyPlaylistId: st
   return (
     database
       .prepare(
-        `SELECT position, title, artists_json, album, state, release_request_id
+        `SELECT position, title, artists_json, album, state, release_request_id, last_matched_at
          FROM playlist_tracks WHERE spotify_playlist_id = ? ORDER BY position`
       )
-      .all(spotifyPlaylistId) as unknown as (Pick<TrackRow, 'position' | 'title' | 'artists_json' | 'album' | 'state'> & {
+      .all(spotifyPlaylistId) as unknown as (Pick<TrackRow, 'position' | 'title' | 'artists_json' | 'album' | 'state' | 'last_matched_at'> & {
       release_request_id: number | null;
     })[]
-  ).map(({ position, title, artists_json, album, state, release_request_id }) => ({
+  ).map(({ position, title, artists_json, album, state, release_request_id, last_matched_at }) => ({
     position,
     title,
     artists: JSON.parse(artists_json) as string[],
     album,
     state,
     releaseRequestId: release_request_id,
+    lastMatchedAt: last_matched_at,
   }));
 };
 

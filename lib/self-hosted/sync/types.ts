@@ -72,6 +72,7 @@ export interface PlaylistTrackSummary {
   album: string;
   state: TrackState;
   releaseRequestId: number | null;
+  lastMatchedAt: string | null;
 }
 
 export interface ResolvedTrack {

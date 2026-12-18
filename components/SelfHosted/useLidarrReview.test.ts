@@ -14,13 +14,18 @@ const fetchTracksMock = vi.mocked(fetchPlaylistTracks);
 const resolveMock = vi.mocked(resolveMissing);
 const submitMock = vi.mocked(submitRequests);
 
-const playlistTrack = (position: number, state: TrackState = 'not-found'): PlaylistTrackSummary => ({
+const playlistTrack = (
+  position: number,
+  state: TrackState = 'not-found',
+  lastMatchedAt: string | null = '2026-12-18T10:00:00.000Z',
+): PlaylistTrackSummary => ({
   position,
   title: `Song ${position}`,
   artists: [`Artist ${position}`],
   album: `Album ${position}`,
   state,
   releaseRequestId: null,
+  lastMatchedAt,
 });
 
 const resolvedOn = (
@@ -69,6 +74,16 @@ describe('useLidarrReview', () => {
       [20, 'full-release'],
       [5, 'full-release'],
     ]);
+  });
+
+  it('leaves out not-found songs the server has not matched yet', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1, 'not-found', null), playlistTrack(2, 'unavailable')]);
+    resolveMock.mockImplementation(resolveEachOn((position) => `album-${position}`));
+
+    const { result } = renderReview();
+
+    await waitFor(() => expect(result.current.phase).toBe('ready'));
+    expect(resolveMock.mock.calls.map(([body]) => body.positions)).toEqual([[0]]);
   });
 
   it('groups two songs on one album into one row', async () => {

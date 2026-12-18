@@ -118,6 +118,10 @@ export function LidarrReviewDialog({
   const handleConfirm = async (): Promise<void> => {
     const requestIds = await review.submit()
     if (requestIds === null) return
+    if (requestIds.length === 0) {
+      toast.showError("Nothing to request: these songs are no longer missing")
+      return
+    }
     toast.showSuccess(`Asked Lidarr for ${countOf(requestIds.length, "release")}`)
     onRequested?.()
     onClose()
