@@ -23,7 +23,8 @@ export class SyncRequestError extends Error {
 export const isAuthFailure = (error: unknown): boolean =>
   error instanceof SyncRequestError && (error.status === 401 || error.status === 429);
 
-const readServerError = async (response: Response): Promise<string> => {
+/** Reads the `{ error }` message from a failed sync API answer, or describes the status when there is none. */
+export const readServerError = async (response: Response): Promise<string> => {
   try {
     const body = (await response.json()) as { error?: unknown };
     if (typeof body.error === 'string' && body.error !== '') return body.error;

@@ -1950,6 +1950,7 @@ export function Dashboard() {
       checkedPlaylistIds={checkedPlaylistIds}
       onToggleCheck={handleTogglePlaylistCheck}
       onToggleCheckAll={handleToggleCheckAllPlaylists}
+      serverSync={serverSync}
     />
   )
 

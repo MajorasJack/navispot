@@ -1,0 +1,239 @@
+"use client"
+
+import { useEffect, useRef } from "react"
+import { useToast } from "@/components/Toast"
+import { useLidarrReview, type ReviewRow } from "@/components/SelfHosted/useLidarrReview"
+import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
+
+export interface LidarrReviewDialogProps {
+  spotifyPlaylistId: string
+  playlistName: string
+  accessCode: string
+  onClose: () => void
+}
+
+const MODE_LABELS: Record<ReleaseMode, string> = {
+  "full-release": "Full release",
+  single: "Just the single",
+}
+
+const describeRelease = ({ artistName, year, releaseType }: ReviewRow): string =>
+  [artistName, year === null ? null : String(year), releaseType].filter((part) => part !== null && part !== "").join(" · ")
+
+const Tag = ({ label }: { label: string }): React.JSX.Element => (
+  <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium border bg-zinc-100 text-zinc-700 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700">
+    {label}
+  </span>
+)
+
+interface ReleaseRowProps {
+  row: ReviewRow
+  isDisabled: boolean
+  onToggle: () => void
+  onSwitchMode: (mode: ReleaseMode) => void
+}
+
+const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps): React.JSX.Element => (
+  <li
+    role="group"
+    aria-label={row.albumTitle}
+    className="flex gap-3 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3"
+  >
+    <input
+      type="checkbox"
+      checked={row.isTicked}
+      onChange={onToggle}
+      disabled={isDisabled}
+      aria-label={`Request ${row.albumTitle}`}
+      className="mt-1 rounded border-zinc-300 dark:border-zinc-600"
+    />
+    <div className="flex-1 min-w-0 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{row.albumTitle}</span>
+        {row.inLidarr && <Tag label="Already in Lidarr" />}
+        {row.complete && <Tag label="Already downloaded" />}
+      </div>
+      <p className="text-xs text-zinc-500 dark:text-zinc-400">{describeRelease(row)}</p>
+      <ul className="text-xs text-zinc-600 dark:text-zinc-400 list-disc pl-4">
+        {row.songs.map((song) => (
+          <li key={song.position}>
+            {song.title}
+            {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
+          </li>
+        ))}
+      </ul>
+      <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/60">
+        {(Object.keys(MODE_LABELS) as ReleaseMode[]).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={row.mode === mode}
+            disabled={isDisabled || row.isSwitching || row.mode === mode}
+            onClick={() => onSwitchMode(mode)}
+            className={`px-3 py-1 text-xs font-medium rounded-md transition-colors disabled:cursor-not-allowed ${
+              row.mode === mode
+                ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-100"
+                : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer disabled:opacity-50"
+            }`}
+          >
+            {MODE_LABELS[mode]}
+          </button>
+        ))}
+      </div>
+    </div>
+  </li>
+)
+
+/**
+ * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
+ * confirm which to request. Nothing is requested until Confirm is pressed.
+ *
+ * Closing the dialog, by Cancel, the backdrop or Escape, aborts every request in flight.
+ */
+export function LidarrReviewDialog({
+  spotifyPlaylistId,
+  playlistName,
+  accessCode,
+  onClose,
+}: LidarrReviewDialogProps): React.JSX.Element {
+  const toast = useToast()
+  const review = useLidarrReview({ spotifyPlaylistId, accessCode })
+  const panelRef = useRef<HTMLDivElement>(null)
+  const isBusy = review.phase !== "ready" || review.isSubmitting
+
+  useEffect(() => {
+    panelRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose()
+    }
+    document.addEventListener("keydown", closeOnEscape)
+    return () => document.removeEventListener("keydown", closeOnEscape)
+  }, [onClose])
+
+  const handleConfirm = async (): Promise<void> => {
+    const requestIds = await review.submit()
+    if (requestIds === null) return
+    toast.showSuccess(`Asked Lidarr for ${requestIds.length} releases`)
+    onClose()
+  }
+
+  const hasNothingToReview =
+    review.phase === "ready" && review.error === null && review.rows.length === 0 && review.notFound.length === 0
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="lidarr-review-title"
+    >
+      <div className="absolute inset-0 bg-black/50 dark:bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="relative w-full max-w-2xl mx-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl flex flex-col max-h-[90vh] outline-none"
+      >
+        <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-6 py-4">
+          <div className="min-w-0">
+            <h2 id="lidarr-review-title" className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+              Find missing songs in Lidarr
+            </h2>
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 truncate">{playlistName}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-md p-1.5 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          {review.phase === "loading" && (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">Loading the playlist…</p>
+          )}
+          {review.phase === "resolving" && (
+            <div aria-live="polite" className="space-y-2">
+              <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                {`Looking up ${review.progress.done} of ${review.progress.total} songs…`}
+              </p>
+              <div className="h-2 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-blue-500 transition-all duration-300"
+                  style={{
+                    width: `${review.progress.total > 0 ? Math.round((review.progress.done / review.progress.total) * 100) : 0}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          {review.error !== null && (
+            <p
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+            >
+              {review.error}
+            </p>
+          )}
+          {hasNothingToReview && (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">No missing songs to look up.</p>
+          )}
+          {review.rows.length > 0 && (
+            <ul className="space-y-3">
+              {review.rows.map((row) => (
+                <ReleaseRow
+                  key={row.foreignAlbumId}
+                  row={row}
+                  isDisabled={isBusy}
+                  onToggle={() => review.toggleRow(row.foreignAlbumId)}
+                  onSwitchMode={(mode) => void review.switchMode(row.foreignAlbumId, mode)}
+                />
+              ))}
+            </ul>
+          )}
+          {review.notFound.length > 0 && (
+            <section aria-labelledby="lidarr-not-found-title" className="space-y-2">
+              <h3 id="lidarr-not-found-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Not found in Lidarr
+              </h3>
+              <ul className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+                {review.notFound.map((song) => (
+                  <li key={song.position}>
+                    <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
+                    {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
+                    {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-3 border-t border-zinc-200 dark:border-zinc-800 px-6 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer hover:shadow-md"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleConfirm()}
+            disabled={isBusy || review.tickedCount === 0}
+            className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 dark:bg-green-600 dark:hover:bg-green-500 rounded-lg transition-colors cursor-pointer hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:shadow-none"
+          >
+            {`Request ${review.tickedCount} releases`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

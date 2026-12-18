@@ -1,6 +1,9 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useState } from "react"
+import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
+import { useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
+import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
 
 export interface SelectedPlaylist {
   id: string
@@ -13,6 +16,7 @@ export interface SelectedPlaylist {
   status: "exported" | "exporting" | "pending"
   progress: number
   isCurrent?: boolean
+  isServerExport?: boolean
 }
 
 interface SelectedPlaylistsPanelProps {
@@ -23,7 +27,13 @@ interface SelectedPlaylistsPanelProps {
   checkedPlaylistIds: Set<string>
   onToggleCheck: (id: string) => void
   onToggleCheckAll: () => void
+  serverSync?: ServerSyncAvailability
 }
+
+const isLidarrAuthorised = (serverSync: ServerSyncAvailability | undefined): boolean =>
+  serverSync?.isAvailable === true &&
+  serverSync.status?.enabled === true &&
+  serverSync.status.checks?.lidarr?.authorised === true
 
 const statusColors = {
   exported: "bg-green-100 text-green-800 border-green-200",
@@ -45,8 +55,15 @@ export function SelectedPlaylistsPanel({
   checkedPlaylistIds,
   onToggleCheck,
   onToggleCheckAll,
+  serverSync,
 }: SelectedPlaylistsPanelProps) {
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set())
+  const [reviewedPlaylist, setReviewedPlaylist] = useState<SelectedPlaylist | null>(null)
+  const canFindMissingSongs = isLidarrAuthorised(serverSync) && !isExporting
+  const syncedNotFoundCounts = useSyncedNotFoundCounts(canFindMissingSongs, serverSync?.accessCode ?? "")
+  const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
+  const missingSongCount = (playlist: SelectedPlaylist): number =>
+    playlist.isServerExport ? playlist.unmatched : (syncedNotFoundCounts.get(playlist.id) ?? 0)
 
   const allChecked =
     selectedPlaylists.length > 0 &&
@@ -131,6 +148,18 @@ export function SelectedPlaylistsPanel({
                   >
                     {statusLabels[playlist.status]}
                   </span>
+                  {canFindMissingSongs && missingSongCount(playlist) > 0 && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setReviewedPlaylist(playlist)
+                      }}
+                      className="mt-1 block text-left text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer"
+                    >
+                      {`Find ${missingSongCount(playlist)} missing songs in Lidarr`}
+                    </button>
+                  )}
                 </td>
                 <td className="px-4 py-3 text-sm text-zinc-600 dark:text-zinc-400">
                   <div className="w-24">
@@ -167,6 +196,14 @@ export function SelectedPlaylistsPanel({
           </tbody>
         </table>
       </div>
+      {reviewedPlaylist && serverSync && (
+        <LidarrReviewDialog
+          spotifyPlaylistId={reviewedPlaylist.id}
+          playlistName={reviewedPlaylist.name}
+          accessCode={serverSync.accessCode}
+          onClose={closeReview}
+        />
+      )}
     </div>
   )
 }

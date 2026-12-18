@@ -35,14 +35,19 @@ export type ServerExportRoute =
   | { kind: "server"; accessCode: string }
   | { kind: "needs-access-code" }
 
+export interface ServerSyncAvailability extends ServerSyncState {
+  isAvailable: boolean
+}
+
 /**
  * Reports the self-hosted status the dashboard last loaded, and the access code it sent with it.
  *
- * `status` is null until the server has answered.
+ * `status` is null until the server has answered. `isAvailable` is true once the server runs in self-hosted
+ * mode and has accepted the access code, so the sync API can be called with it.
  */
-export const useServerSync = (): ServerSyncState => {
+export const useServerSync = (): ServerSyncAvailability => {
   const { status, accessCode } = useSelfHostedStatus(true)
-  return { status, accessCode }
+  return { status, accessCode, isAvailable: status?.enabled === true && status.checks !== undefined }
 }
 
 const loadStatus = async (accessCode: string, signal: AbortSignal): Promise<SelfHostedStatus | null> => {
@@ -226,6 +231,7 @@ const finishPlaylist = (
   updateRow(playlist.id, () => ({
     status: "exported",
     progress: 100,
+    isServerExport: true,
     matched: reconciled.counts.matched,
     unmatched: reconciled.counts["not-found"],
     exported: reconciled.counts.matched,

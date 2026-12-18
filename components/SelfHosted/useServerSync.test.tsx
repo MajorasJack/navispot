@@ -94,6 +94,23 @@ describe('useServerSync', () => {
     await waitFor(() => expect(result.current.status).toEqual({ enabled: true, checks: healthyChecks }));
     expect(result.current.accessCode).toBe('stored-code-123');
   });
+
+  it('reports sync as available once the server accepts the access code', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ enabled: true, checks: healthyChecks })));
+
+    const { result } = renderHook(() => useServerSync());
+
+    await waitFor(() => expect(result.current.isAvailable).toBe(true));
+  });
+
+  it('reports sync as unavailable in self-hosted mode without an accepted access code', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ enabled: true })));
+
+    const { result } = renderHook(() => useServerSync());
+
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
+    expect(result.current.isAvailable).toBe(false);
+  });
 });
 
 describe('resolveServerExportRoute', () => {
@@ -294,6 +311,16 @@ describe('exportPlaylistsThroughServer', () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init.method !== 'POST')).toHaveLength(2);
     expect(statsRows[0]).toMatchObject({ status: 'exported', matched: 1, unmatched: 1, progress: 100 });
     expect(isClean).toBe(true);
+  });
+
+  it('marks a reconciled playlist as exported through the server', async () => {
+    answerSync(reconciledSummary);
+
+    const exportRun = exportPlaylistsThroughServer(options());
+    await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+    await exportRun;
+
+    expect(statsRows[0].isServerExport).toBe(true);
   });
 
   it('refreshes the Navidrome playlists once every playlist is done', async () => {
