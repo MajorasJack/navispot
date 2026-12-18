@@ -469,6 +469,46 @@ describe('musicbrainz server client', () => {
       expect(groups.map(({ id }) => id)).toEqual(['group-joint'])
     })
 
+    it('matches a non-Latin title only to the exact title', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [
+            recording('夜に駆ける', artistCredit('YOASOBI'), [release({ id: 'group-exact', title: 'THE BOOK', 'primary-type': 'Album' })]),
+            recording('群青', artistCredit('YOASOBI'), [release({ id: 'group-other', title: '群青', 'primary-type': 'Single' })]),
+          ],
+        }),
+      )
+
+      const groups = await client.searchReleaseGroupsByRecording('YOASOBI', '夜に駆ける')
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-exact'])
+    })
+
+    it('ignores recordings by a different non-Latin artist', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [
+            recording('Кино', artistCredit('Сплин'), [release({ id: 'group-other', title: 'Кино', 'primary-type': 'Single' })]),
+            recording('Кино', artistCredit('Кино'), [release({ id: 'group-own', title: 'Кино', 'primary-type': 'Single' })]),
+          ],
+        }),
+      )
+
+      const groups = await client.searchReleaseGroupsByRecording('Кино', 'Кино')
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-own'])
+    })
+
+    it('returns no release groups without a request when the title is empty after cleaning', async () => {
+      await expect(client.searchReleaseGroupsByRecording('Disgracing', ' (feat. Someone) ')).resolves.toEqual([])
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('returns no release groups without a request when the artist is empty', async () => {
+      await expect(client.searchReleaseGroupsByRecording('  ', 'Song')).resolves.toEqual([])
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
     it('rejects when MusicBrainz responds with an error status', async () => {
       fetchMock.mockResolvedValue(jsonResponse({}, { status: 500 }))
 

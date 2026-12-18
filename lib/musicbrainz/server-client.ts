@@ -1,4 +1,5 @@
 import 'server-only'
+import { normalizeArtistName } from '@/lib/matching/fuzzy'
 import { cleanSearchTitle, normaliseTitle } from '@/lib/self-hosted/lidarr/release-selection'
 import { createTtlCache } from '@/lib/support/ttl-cache'
 
@@ -222,21 +223,38 @@ const creditNames = (recording: MbRecording): string[] => {
   ]
 }
 
+const foldCase = (value: string): string => value.normalize('NFKC').trim().toLowerCase()
+
+/**
+ * Compares two names after normalising them. Normalising strips every non-Latin character, so when
+ * either side normalises to nothing the raw names are compared case-folded instead; an empty name
+ * never matches.
+ */
+const isSameName = (candidate: string, target: string, normalise: (value: string) => string): boolean => {
+  const normalisedCandidate = normalise(candidate)
+  const normalisedTarget = normalise(target)
+  if (normalisedCandidate !== '' && normalisedTarget !== '') return normalisedCandidate === normalisedTarget
+
+  return foldCase(candidate) !== '' && foldCase(candidate) === foldCase(target)
+}
+
 const isRecordingOf = (recording: MbRecording, artist: string, title: string): boolean =>
-  normaliseTitle(recording.title ?? '') === normaliseTitle(title) &&
-  creditNames(recording).some((name) => name !== '' && normaliseTitle(name) === normaliseTitle(artist))
+  isSameName(recording.title ?? '', title, normaliseTitle) &&
+  creditNames(recording).some((name) => isSameName(name, artist, normalizeArtistName))
 
 /**
  * Searches MusicBrainz recordings by artist and title and returns the release groups of the
  * recordings that are by that artist and carry that title, comparing both after normalising.
  * The request shares the one-per-second rate queue and retries once on a short 503. A failure
- * rejects; a 404 gives an empty list.
+ * rejects; a 404 gives an empty list, as does an empty artist or cleaned title, without a request.
  */
 export const searchReleaseGroupsByRecording = async (
   artist: string,
   title: string,
   signal?: AbortSignal,
 ): Promise<MbReleaseGroup[]> => {
+  if (artist.trim() === '' || cleanSearchTitle(title) === '') return []
+
   const { recordings = [] } = await readSearch(buildRecordingSearchUrl(artist, title), signal)
   const groups = new Map<string, MbReleaseGroup>()
 
