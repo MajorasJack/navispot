@@ -126,7 +126,7 @@ const createFakeLidarr = ({
 }
 
 const start = (lidarr: FakeLidarr, request = buildRequest(), preferences = noPreferences) =>
-  startRequest(lidarr.client, request, preferences, now, new AbortController().signal)
+  startRequest(lidarr.client, request, preferences, new AbortController().signal)
 
 describe('startRequest', () => {
   describe('with a new artist and album', () => {

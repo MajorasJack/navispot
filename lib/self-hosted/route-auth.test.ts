@@ -29,6 +29,7 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
   storeError: null,
   reconciler: null,
   navidrome: null,
+  lidarr: null,
   ...overrides,
 });
 

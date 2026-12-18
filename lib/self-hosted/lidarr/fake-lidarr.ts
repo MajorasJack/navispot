@@ -1,0 +1,216 @@
+import type {
+  LidarrAddOptions,
+  LidarrClient,
+  LidarrCommandStatus,
+  LidarrHistoryEvent,
+  LidarrQueueItem,
+} from './client'
+import { LidarrError, type LidarrAlbum } from './types'
+
+export interface FakeRelease {
+  foreignAlbumId: string
+  title: string
+  artistName: string
+  trackCount: number
+}
+
+export interface FakeLidarr {
+  client: LidarrClient
+  /** Marks the album's latest search command completed. A search that ran stamps the album's `lastSearchTime`; one that grabbed puts a download in the queue. */
+  completeSearch(albumId: number, outcome: { ran: boolean; grabbed: boolean }): void
+  /** Marks the album's latest search command failed. */
+  failSearch(albumId: number): void
+  /** Makes Lidarr forget every command it was given, as it does after a while or a restart. */
+  forgetCommands(): void
+  /** Moves the album's download out of the queue and records that it was handed to import. */
+  finishDownload(albumId: number): void
+  /** Moves the album's download out of the queue and records the failure. */
+  failDownload(albumId: number, message: string | null): void
+  /** Gives the album a file for every track and records the import. */
+  importAlbum(albumId: number): void
+  /** Makes every call to the method throw the error until `recover` is called. */
+  fail(method: keyof LidarrClient, error: Error): void
+  recover(method: keyof LidarrClient): void
+  albumIdOf(foreignAlbumId: string): number | undefined
+  calls: (keyof LidarrClient)[]
+}
+
+const ADD_OPTIONS: LidarrAddOptions = {
+  rootFolders: ['/music'],
+  qualityProfiles: [{ id: 1, name: 'Any' }],
+  metadataProfiles: [{ id: 1, name: 'Standard', allowsSingles: true }],
+}
+
+const notFound = (): LidarrError =>
+  new LidarrError('not-found', 'Lidarr could not find the requested resource', 404)
+
+/**
+ * Creates an in-memory model of the parts of Lidarr NaviSpot drives: a catalogue to look releases
+ * up in, a library to add them to, search commands, a download queue, history and imports. Time
+ * comes from `now`, so tests move the world forward with the same clock they give the request tick.
+ * For tests only.
+ */
+export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; now: () => string }): FakeLidarr => {
+  const library = new Map<number, LidarrAlbum>()
+  const commands = new Map<number, { albumId: number; status: LidarrCommandStatus }>()
+  const latestCommandByAlbum = new Map<number, number>()
+  const queue = new Map<number, LidarrQueueItem>()
+  const history: LidarrHistoryEvent[] = []
+  const failures = new Map<keyof LidarrClient, Error>()
+  const calls: (keyof LidarrClient)[] = []
+  let nextId = 100
+
+  const record = (method: keyof LidarrClient): void => {
+    calls.push(method)
+    const failure = failures.get(method)
+    if (failure) {
+      throw failure
+    }
+  }
+
+  const findLibraryAlbum = (foreignAlbumId: string): LidarrAlbum | undefined =>
+    [...library.values()].find((album) => album.foreignAlbumId === foreignAlbumId)
+
+  const toCatalogueAlbum = (release: FakeRelease): LidarrAlbum => ({
+    title: release.title,
+    foreignAlbumId: release.foreignAlbumId,
+    albumType: 'Album',
+    monitored: false,
+    artist: { artistName: release.artistName, foreignArtistId: `artist-${release.foreignAlbumId}` },
+  })
+
+  const requireAlbum = (albumId: number): LidarrAlbum => {
+    const album = library.get(albumId)
+    if (!album) {
+      throw notFound()
+    }
+
+    return album
+  }
+
+  const addEvent = (albumId: number, eventType: string, message: string | null = null): void => {
+    history.push({ albumId, eventType, date: now(), message })
+  }
+
+  const setLatestCommandStatus = (albumId: number, status: LidarrCommandStatus): void => {
+    const commandId = latestCommandByAlbum.get(albumId)
+    const command = commandId === undefined ? undefined : commands.get(commandId)
+    if (command) {
+      command.status = status
+    }
+  }
+
+  const client: LidarrClient = {
+    lookupAlbums: async (term): Promise<LidarrAlbum[]> => {
+      record('lookupAlbums')
+      const foreignAlbumId = term.replace(/^lidarr:/, '')
+      const release = releases.find((candidate) => candidate.foreignAlbumId === foreignAlbumId)
+
+      return release ? [structuredClone(findLibraryAlbum(foreignAlbumId) ?? toCatalogueAlbum(release))] : []
+    },
+
+    getAlbum: async (albumId): Promise<LidarrAlbum> => {
+      record('getAlbum')
+      return structuredClone(requireAlbum(albumId))
+    },
+
+    addAlbum: async (album): Promise<LidarrAlbum> => {
+      record('addAlbum')
+      const release = releases.find((candidate) => candidate.foreignAlbumId === album.foreignAlbumId)
+      if (!release) {
+        throw notFound()
+      }
+      const albumId = nextId++
+      const artistId = nextId++
+      const added: LidarrAlbum = {
+        ...album,
+        id: albumId,
+        artistId,
+        monitored: true,
+        lastSearchTime: null,
+        statistics: { trackFileCount: 0, trackCount: release.trackCount, percentOfTracks: 0 },
+        artist: { ...album.artist, id: artistId },
+      }
+      library.set(albumId, added)
+
+      return structuredClone(added)
+    },
+
+    setArtistMonitored: async (): Promise<void> => {
+      record('setArtistMonitored')
+    },
+
+    setAlbumMonitored: async (albumId): Promise<void> => {
+      record('setAlbumMonitored')
+      requireAlbum(albumId).monitored = true
+    },
+
+    searchAlbum: async (albumId): Promise<number> => {
+      record('searchAlbum')
+      requireAlbum(albumId)
+      const commandId = nextId++
+      commands.set(commandId, { albumId, status: 'queued' })
+      latestCommandByAlbum.set(albumId, commandId)
+
+      return commandId
+    },
+
+    getCommandStatus: async (commandId): Promise<LidarrCommandStatus | null> => {
+      record('getCommandStatus')
+      return commands.get(commandId)?.status ?? null
+    },
+
+    getQueue: async (): Promise<LidarrQueueItem[]> => {
+      record('getQueue')
+      return [...queue.values()].map((item) => ({ ...item }))
+    },
+
+    getHistorySince: async (since): Promise<LidarrHistoryEvent[]> => {
+      record('getHistorySince')
+      return history.filter(({ date }) => Date.parse(date) >= Date.parse(since)).map((event) => ({ ...event }))
+    },
+
+    getAddOptions: async (): Promise<LidarrAddOptions> => {
+      record('getAddOptions')
+      return structuredClone(ADD_OPTIONS)
+    },
+  }
+
+  return {
+    client,
+    calls,
+    completeSearch: (albumId, { ran, grabbed }): void => {
+      setLatestCommandStatus(albumId, 'completed')
+      if (ran) {
+        requireAlbum(albumId).lastSearchTime = now()
+      }
+      if (ran && grabbed) {
+        queue.set(albumId, { albumId, trackedDownloadState: 'downloading', statusMessage: null })
+        addEvent(albumId, 'grabbed')
+      }
+    },
+    failSearch: (albumId): void => setLatestCommandStatus(albumId, 'failed'),
+    forgetCommands: (): void => commands.clear(),
+    finishDownload: (albumId): void => {
+      queue.delete(albumId)
+      addEvent(albumId, 'downloadImported')
+    },
+    failDownload: (albumId, message): void => {
+      queue.delete(albumId)
+      addEvent(albumId, 'downloadFailed', message)
+    },
+    importAlbum: (albumId): void => {
+      const album = requireAlbum(albumId)
+      const trackCount = album.statistics?.trackCount ?? 0
+      album.statistics = { trackFileCount: trackCount, trackCount, percentOfTracks: 100 }
+      addEvent(albumId, 'trackFileImported')
+    },
+    fail: (method, error): void => {
+      failures.set(method, error)
+    },
+    recover: (method): void => {
+      failures.delete(method)
+    },
+    albumIdOf: (foreignAlbumId): number | undefined => findLibraryAlbum(foreignAlbumId)?.id,
+  }
+}

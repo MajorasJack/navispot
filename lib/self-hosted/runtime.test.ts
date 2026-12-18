@@ -5,9 +5,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavidromeApiClient } from '@/lib/navidrome/client';
 import type { SelfHostedConfig } from './config';
+import { createRequestTick } from './lidarr/request-tick';
 import { createReconciler, type ReconcilerOptions } from './reconciler';
 import { getSelfHostedRuntime, startSelfHostedRuntime } from './runtime';
 import { DATABASE_FILE_NAME } from './store/database';
+import { createSyncTick } from './sync/reconcile';
 
 vi.mock('./reconciler', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./reconciler')>();
@@ -18,6 +20,16 @@ vi.mock('./reconciler', async (importOriginal) => {
       return { start: vi.fn(reconciler.start), wake: vi.fn(reconciler.wake), stop: vi.fn(reconciler.stop) };
     }),
   };
+});
+
+vi.mock('./sync/reconcile', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./sync/reconcile')>();
+  return { ...actual, createSyncTick: vi.fn(actual.createSyncTick) };
+});
+
+vi.mock('./lidarr/request-tick', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lidarr/request-tick')>();
+  return { ...actual, createRequestTick: vi.fn(actual.createRequestTick) };
 });
 
 const RUNTIME_KEY = Symbol.for('navispot.selfHostedRuntime');
@@ -41,6 +53,8 @@ describe('startSelfHostedRuntime', () => {
   beforeEach(() => {
     temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'navispot-runtime-'));
     vi.mocked(createReconciler).mockClear();
+    vi.mocked(createSyncTick).mockClear();
+    vi.mocked(createRequestTick).mockClear();
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Navidrome is unreachable in tests')));
   });
 
@@ -131,5 +145,57 @@ describe('startSelfHostedRuntime', () => {
     onError(new Error(`login rejected for ${config.navidrome.password}`));
 
     expect(errorLog).toHaveBeenCalledWith('NaviSpot reconciler tick failed: login rejected for [redacted]');
+  });
+
+  const lidarrConfig = (dataDir: string): SelfHostedConfig => {
+    const config = enabledConfig(dataDir);
+    if (!config.enabled) throw new Error('Expected an enabled config');
+    return {
+      ...config,
+      lidarr: {
+        url: 'http://lidarr.test',
+        apiKey: Math.random().toString(36),
+        preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null },
+      },
+    };
+  };
+
+  it('builds a Lidarr client when Lidarr is configured', () => {
+    const runtime = startSelfHostedRuntime(lidarrConfig(path.join(temporaryDirectory, 'data')));
+
+    expect(runtime?.lidarr).toEqual(expect.objectContaining({ getQueue: expect.any(Function) }));
+  });
+
+  it('has no Lidarr client when Lidarr is not configured', () => {
+    const runtime = startSelfHostedRuntime(enabledConfig(path.join(temporaryDirectory, 'data')));
+
+    expect(runtime?.lidarr).toBeNull();
+  });
+
+  it('still runs the request tick and reports the error when the sync tick throws', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const requestTick = vi.fn(async (): Promise<void> => undefined);
+    vi.mocked(createSyncTick).mockReturnValueOnce(async (): Promise<void> => {
+      throw new Error('Navidrome is down');
+    });
+    vi.mocked(createRequestTick).mockReturnValueOnce(requestTick);
+
+    startSelfHostedRuntime(lidarrConfig(path.join(temporaryDirectory, 'data')));
+
+    await vi.waitFor(() => expect(requestTick).toHaveBeenCalledTimes(1));
+    expect(errorLog).toHaveBeenCalledWith('NaviSpot reconciler tick failed: Navidrome is down');
+  });
+
+  it('rethrows an abort from the sync tick without running the request tick', async () => {
+    const requestTick = vi.fn(async (): Promise<void> => undefined);
+    vi.mocked(createSyncTick).mockReturnValueOnce(async (): Promise<void> => {
+      throw new DOMException('The tick was aborted', 'AbortError');
+    });
+    vi.mocked(createRequestTick).mockReturnValueOnce(requestTick);
+    startSelfHostedRuntime(lidarrConfig(path.join(temporaryDirectory, 'data')));
+    const { runTick } = vi.mocked(createReconciler).mock.calls[0][0];
+
+    await expect(runTick(new AbortController().signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestTick).not.toHaveBeenCalled();
   });
 });

@@ -21,6 +21,13 @@ class StartFailure extends Error {}
 
 const TRANSIENT_KINDS = new Set<LidarrError['kind']>(['unreachable', 'unauthorised'])
 
+/**
+ * Tells whether an error is a Lidarr failure worth retrying soon without counting an attempt:
+ * Lidarr could not be reached or rejected the API key.
+ */
+export const isTransientLidarrError = (error: unknown): boolean =>
+  error instanceof LidarrError && TRANSIENT_KINDS.has(error.kind)
+
 const artistIdOf = (album: LidarrAlbum): number | undefined => album.artistId ?? album.artist.id
 
 const requireArtistId = (album: LidarrAlbum): number => {
@@ -44,7 +51,10 @@ const toSearchBaseline = (lastSearchTime: string | null | undefined): string | n
   }
 }
 
-const isComplete = (album: LidarrAlbum): boolean =>
+/**
+ * Tells whether Lidarr holds a file for every track of the album.
+ */
+export const isAlbumComplete = (album: LidarrAlbum): boolean =>
   album.statistics !== undefined &&
   album.statistics.trackCount > 0 &&
   album.statistics.trackFileCount >= album.statistics.trackCount
@@ -97,7 +107,7 @@ const runStart = async (
     await lidarr.setAlbumMonitored(albumId, signal)
   }
 
-  if (isComplete(album)) {
+  if (isAlbumComplete(album)) {
     return { kind: 'in-library', lidarrAlbumId: albumId, lidarrArtistId: artistId }
   }
 
@@ -125,7 +135,6 @@ export const startRequest = async (
   lidarr: LidarrClient,
   request: StoredRequest,
   preferences: LidarrAddPreferences,
-  _now: string,
   signal: AbortSignal,
 ): Promise<StartOutcome> => {
   try {
@@ -134,7 +143,7 @@ export const startRequest = async (
     if (error instanceof StartFailure) {
       return { kind: 'failed', message: error.message }
     }
-    if (error instanceof LidarrError && !TRANSIENT_KINDS.has(error.kind)) {
+    if (error instanceof LidarrError && !isTransientLidarrError(error)) {
       return { kind: 'failed', message: error.message }
     }
     throw error
