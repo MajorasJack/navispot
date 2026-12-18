@@ -70,6 +70,7 @@ import { PlaylistTableItem, PlaylistInfo } from "@/types/playlist-table"
 import { TrackMatch } from "@/types/matching"
 import { ImportedPlaylist } from "@/types/public-playlist"
 import { useToast } from "@/components/Toast"
+import { exportPlaylistsThroughServer, useServerSync } from "@/components/SelfHosted/useServerSync"
 import { getJSON, setJSONWithQuotaFallback } from "@/lib/storage"
 import { trackKey as getTrackKey } from "@/lib/spotify/track-identity"
 import { getChangedPlaylistIds } from "@/lib/dashboard/refresh-change-detection"
@@ -129,6 +130,7 @@ export function Dashboard() {
     refreshData,
   } = useAuth()
   const toast = useToast()
+  const serverSync = useServerSync()
   const [tableItems, setTableItems] = useState<PlaylistTableItem[]>([])
   const [importedPlaylists, setImportedPlaylists] = useState<ImportedPlaylist[]>(() =>
     getJSON<ImportedPlaylist[]>(IMPORTED_STORAGE_KEY, []),
@@ -1028,8 +1030,26 @@ export function Dashboard() {
 
       let hasFailedExport = false
 
-      for (let i = 0; i < itemsToExport.length; i++) {
-        const item = itemsToExport[i]
+      // Self-hosted mode exports playlists on the server; Liked Songs (always the first item) stay in the browser
+      const isLikedSongsItem = (item: ExportableItem): boolean => "isLikedSongs" in item && !!item.isLikedSongs
+      const serverPlaylists = serverSync.isAvailable ? itemsToExport.filter((item) => !isLikedSongsItem(item)) : []
+      const browserItems = serverPlaylists.length > 0 ? itemsToExport.filter(isLikedSongsItem) : itemsToExport
+      if (serverPlaylists.length > 0) {
+        hasFailedExport = !(await exportPlaylistsThroughServer({
+          playlists: serverPlaylists,
+          accessCode: serverSync.accessCode,
+          isPublic: exportPlaylistsAsPublic,
+          signal,
+          spotifyClient,
+          setSelectedPlaylistsStats,
+          toast,
+          refreshNavidromePlaylists: refreshData,
+        }))
+        if (browserItems.length === 0 && !hasFailedExport) toast.showSuccess("Export completed successfully!")
+      }
+
+      for (let i = 0; i < browserItems.length; i++) {
+        const item = browserItems[i]
         // Owned playlists expose snapshot_id; imported public playlists
         // expose sourceRevision (the same Spotify snapshot). Using it for
         // imports keeps the "unchanged → skip" check honest; falling back
@@ -1519,7 +1539,7 @@ export function Dashboard() {
             new Map(prev).set(item.id, updatedCache),
           )
 
-          if (i === itemsToExport.length - 1) {
+          if (i === browserItems.length - 1) {
             if (!hasFailedExport) toast.showSuccess("Export completed successfully!")
             isExportingRef.current = false
             setIsExporting(false)
@@ -1659,7 +1679,7 @@ export function Dashboard() {
           ),
         )
 
-        if (i === itemsToExport.length - 1) {
+        if (i === browserItems.length - 1) {
           if (!hasFailedExport) toast.showSuccess("Export completed successfully!")
           isExportingRef.current = false
           setIsExporting(false)
