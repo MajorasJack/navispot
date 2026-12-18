@@ -149,7 +149,7 @@ Update Spotify Dashboard with your production redirect URI.
 
 ### Self-hosted mode
 
-Self-hosted mode lets the NaviSpot server talk to your Navidrome (and, later, Lidarr) on its own, so syncing can run on the server rather than only while a browser tab is open. It is the foundation for the upcoming Lidarr sync. Hosted mode and the browser login are unchanged: leave these variables unset and nothing differs.
+Self-hosted mode lets the NaviSpot server talk to your Navidrome, and optionally your Lidarr, on its own, so syncing can run on the server rather than only while a browser tab is open, and missing songs can be requested from Lidarr. Hosted mode and the browser login are unchanged: leave these variables unset and nothing differs.
 
 ```env
 NAVIDROME_URL=http://navidrome:4533
@@ -182,8 +182,19 @@ Once you have entered the access code, exporting a playlist hands it to the Navi
 - The server keeps a copy of each exported Spotify playlist. About every 30 seconds it matches any songs it has not checked yet against Navidrome, then writes the Navidrome playlist with the matched songs in Spotify order.
 - It recognises its own playlists by a note in the Navidrome playlist's comment, so exporting the same playlist again updates that playlist rather than creating a second one.
 - Songs that are not in Navidrome yet are left out for now. After every Navidrome library scan, the server checks those songs again and adds any that have arrived, keeping the Spotify order. Songs that have gone from Navidrome are taken out at the same time.
-- NaviSpot does not yet ask for missing songs to be downloaded. Until the Lidarr sync arrives, a missing song only appears once you add it to your library some other way and Navidrome scans it.
+- Without Lidarr, a missing song only appears once you add it to your library some other way and Navidrome scans it. With Lidarr set up, you can ask for it to be downloaded, as described below.
 - Liked Songs are still exported from the browser, as in hosted mode.
+
+#### Requesting missing songs from Lidarr
+
+When `LIDARR_URL` and `LIDARR_API_KEY` are set, NaviSpot can ask Lidarr to download the songs a playlist is missing. Nothing is sent to Lidarr until you have reviewed and confirmed it.
+
+- Once the server has checked a playlist against Navidrome, the playlist shows a **Find N missing songs in Lidarr** button. Clicking it looks up each missing song in Lidarr, by its ISRC where Spotify has one and otherwise by title and artist, and shows the release (album, EP or single) it belongs to. Lidarr's search does not always know small or very new artists; their songs then show as not found in the review.
+- In the review you choose which releases to request, and for each one whether to ask for the full release or only the single. Then press **Request N releases**. A release several songs share is requested once.
+- For each release you confirm, NaviSpot adds the artist to Lidarr if it is not there yet, with "monitor new albums" turned off so Lidarr does not start downloading the artist's whole catalogue. It then monitors that one album, asks Lidarr to search for it, and checks that the search really ran. It does not delete or unmonitor anything in Lidarr.
+- The server then follows each request through Lidarr: searching, downloading, importing and finally in your library. At most three requests search or download at once; the rest wait their turn.
+- If Lidarr cannot get a release, NaviSpot tries again after 1 hour, then 6 hours, then 1 day, then 3 days. If the last try also fails, it gives up and marks the songs as unavailable. There is no button to try again yet; `POST /api/sync/requests/{id}/retry` (with the access code in the `X-NaviSpot-Access-Code` header) starts a failed or given-up request over.
+- Downloaded songs arrive in the playlist after Navidrome's next library scan, in their Spotify position, in the same way as any other song that turns up in your library.
 
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
 
