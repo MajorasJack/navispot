@@ -7,7 +7,8 @@ export const ACCESS_CODE_STORAGE_KEY = "navispot-access-code"
 
 const STATUS_ENDPOINT = "/api/self-hosted/status"
 
-const readStoredAccessCode = (): string => {
+/** Reads the access code saved in this browser, or an empty string when there is none. */
+export const readStoredAccessCode = (): string => {
   if (typeof window === "undefined") return ""
   try {
     return window.localStorage.getItem(ACCESS_CODE_STORAGE_KEY) ?? ""

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   fetchSyncedPlaylists,
+  isAuthFailure,
   isReconciled,
   submitPlaylistSnapshot,
   toSnapshotTrack,
@@ -116,6 +117,26 @@ describe('sync API requests', () => {
     await expect(
       submitPlaylistSnapshot(snapshot, '', new AbortController().signal),
     ).rejects.toThrow('Access code required');
+  });
+
+  it('marks a refused access code as an auth failure', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: 'Too many attempts' }, 429));
+
+    const failure = await submitPlaylistSnapshot(snapshot, 'access-code-1', new AbortController().signal).catch(
+      (error: unknown) => error,
+    );
+
+    expect(isAuthFailure(failure)).toBe(true);
+  });
+
+  it('does not treat a server failure as an auth failure', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: 'Could not save the playlist' }, 500));
+
+    const failure = await submitPlaylistSnapshot(snapshot, 'access-code-1', new AbortController().signal).catch(
+      (error: unknown) => error,
+    );
+
+    expect(isAuthFailure(failure)).toBe(false);
   });
 
   it('rejects with the status when the error answer is not JSON', async () => {

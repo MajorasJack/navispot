@@ -5,9 +5,11 @@ import {
   SERVER_SYNC_POLL_MS,
   SERVER_SYNC_WAIT_LIMIT_MS,
   exportPlaylistsThroughServer,
+  resolveServerExportAccessCode,
   useServerSync,
   type ServerExportOptions,
 } from './useServerSync';
+import { loadPlaylistExportData, type PlaylistExportData } from '@/lib/export/track-export-cache';
 import { ACCESS_CODE_STORAGE_KEY } from './useSelfHostedStatus';
 import type { SelectedPlaylist } from '@/components/Dashboard/SelectedPlaylistsPanel';
 import type { SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
@@ -105,13 +107,61 @@ describe('useServerSync', () => {
   });
 });
 
+describe('resolveServerExportAccessCode', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('uses the code saved since the status was checked', () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
+
+    const accessCode = resolveServerExportAccessCode({ isAvailable: true, isEnabled: true, accessCode: 'checked-code' });
+
+    expect(accessCode).toBe('saved-later-code');
+  });
+
+  it('falls back to the checked code when none is stored', () => {
+    const accessCode = resolveServerExportAccessCode({ isAvailable: true, isEnabled: true, accessCode: 'checked-code' });
+
+    expect(accessCode).toBe('checked-code');
+  });
+
+  it('tries a newly stored code when the checked one was refused', () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
+
+    const accessCode = resolveServerExportAccessCode({ isAvailable: false, isEnabled: true, accessCode: '' });
+
+    expect(accessCode).toBe('saved-later-code');
+  });
+
+  it('keeps the browser export when the refused code is still the stored one', () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'refused-code');
+
+    const accessCode = resolveServerExportAccessCode({ isAvailable: false, isEnabled: true, accessCode: 'refused-code' });
+
+    expect(accessCode).toBeNull();
+  });
+
+  it('keeps the browser export when self-hosted mode is off', () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
+
+    const accessCode = resolveServerExportAccessCode({ isAvailable: false, isEnabled: false, accessCode: '' });
+
+    expect(accessCode).toBeNull();
+  });
+});
+
 describe('exportPlaylistsThroughServer', () => {
   const fetchMock = vi.fn();
   let statsRows: SelectedPlaylist[] = [];
   const setSelectedPlaylistsStats: Dispatch<SetStateAction<SelectedPlaylist[]>> = (update) => {
     statsRows = typeof update === 'function' ? update(statsRows) : update;
   };
-  const toast = { showWarning: vi.fn(), showInfo: vi.fn() };
+  const toast = { showWarning: vi.fn(), showInfo: vi.fn(), showError: vi.fn() };
+  let exportCache = new Map<string, PlaylistExportData>();
+  const setTrackExportCache = vi.fn((update: (cache: Map<string, PlaylistExportData>) => Map<string, PlaylistExportData>) => {
+    exportCache = update(exportCache);
+  });
   const spotifyClient = { getAllPlaylistTracks: vi.fn() };
   const refreshNavidromePlaylists = vi.fn(async () => null);
 
@@ -122,6 +172,7 @@ describe('exportPlaylistsThroughServer', () => {
     signal: new AbortController().signal,
     spotifyClient,
     setSelectedPlaylistsStats,
+    setTrackExportCache: setTrackExportCache as ServerExportOptions['setTrackExportCache'],
     toast,
     refreshNavidromePlaylists,
     ...overrides,
@@ -146,6 +197,10 @@ describe('exportPlaylistsThroughServer', () => {
     statsRows = [statsRow];
     toast.showWarning.mockReset();
     toast.showInfo.mockReset();
+    toast.showError.mockReset();
+    exportCache = new Map();
+    setTrackExportCache.mockClear();
+    window.localStorage.clear();
     spotifyClient.getAllPlaylistTracks.mockReset();
     spotifyClient.getAllPlaylistTracks.mockResolvedValue([
       { track: track('t1', 'First'), added_at: '' },
@@ -258,9 +313,115 @@ describe('exportPlaylistsThroughServer', () => {
     expect(fetchMock.mock.calls.length).toBe(pollCountAtCancel);
   });
 
-  it('rejects with the server error when the snapshot is refused', async () => {
+  it('keeps polling after a failed poll and still completes the row', async () => {
+    let pollCount = 0;
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.method === 'POST') return jsonResponse({ playlist: summary() }, 202);
+      pollCount += 1;
+      if (pollCount === 1) throw new TypeError('Failed to fetch');
+      return jsonResponse({ playlists: [reconciledSummary] });
+    });
+
+    const exportRun = exportPlaylistsThroughServer(options());
+    await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS * 2);
+    await exportRun;
+
+    expect(statsRows[0]).toMatchObject({ status: 'exported', matched: 1, unmatched: 1 });
+  });
+
+  describe('when one snapshot is refused by the server', () => {
+    const twoPlaylists = [
+      { id: 'playlist-1', name: 'Road Trip', snapshot_id: 'snapshot-abc' },
+      { id: 'playlist-2', name: 'Workout', snapshot_id: 'snapshot-def' },
+    ];
+
+    beforeEach(() => {
+      statsRows = [statsRow, { ...statsRow, id: 'playlist-2', name: 'Workout', total: 3 }];
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+        if (init.method !== 'POST') {
+          return jsonResponse({ playlists: [{ ...reconciledSummary, spotifyPlaylistId: 'playlist-2' }] });
+        }
+        return JSON.parse(init.body as string).spotifyPlaylistId === 'playlist-1'
+          ? jsonResponse({ error: 'Could not save the playlist' }, 500)
+          : jsonResponse({ playlist: summary({ spotifyPlaylistId: 'playlist-2' }) }, 202);
+      });
+    });
+
+    it('still sends the next playlist', async () => {
+      const exportRun = exportPlaylistsThroughServer(options({ playlists: twoPlaylists }));
+      await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+      await exportRun;
+
+      const postedIds = fetchMock.mock.calls
+        .filter(([, init]) => init.method === 'POST')
+        .map(([, init]) => JSON.parse(init.body).spotifyPlaylistId);
+      expect(postedIds).toEqual(['playlist-1', 'playlist-2']);
+    });
+
+    it('reports the refused playlist and marks all its tracks failed', async () => {
+      const exportRun = exportPlaylistsThroughServer(options({ playlists: twoPlaylists }));
+      await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+      const isClean = await exportRun;
+
+      expect(toast.showError).toHaveBeenCalledWith(
+        '"Road Trip" could not be sent to the server: Could not save the playlist',
+      );
+      expect(statsRows[0]).toMatchObject({ status: 'exported', failed: 2 });
+      expect(isClean).toBe(false);
+    });
+  });
+
+  it('stops the server export with one error when the access code is refused', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: 'Access code required' }, 401));
 
-    await expect(exportPlaylistsThroughServer(options())).rejects.toThrow('Access code required');
+    const isClean = await exportPlaylistsThroughServer(
+      options({
+        playlists: [
+          { id: 'playlist-1', name: 'Road Trip', snapshot_id: 'snapshot-abc' },
+          { id: 'playlist-2', name: 'Workout', snapshot_id: 'snapshot-def' },
+        ],
+      }),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(toast.showError).toHaveBeenCalledTimes(1);
+    expect(toast.showError).toHaveBeenCalledWith('Access code required');
+    expect(isClean).toBe(false);
+  });
+
+  it('records a reconciled imported playlist as exported in the browser cache', async () => {
+    answerSync({ ...reconciledSummary, navidromePlaylistId: 'navidrome-9', total: 1 });
+
+    const exportRun = exportPlaylistsThroughServer(
+      options({
+        playlists: [{ id: 'playlist-1', name: 'Road Trip', isImported: true, tracks: [track('t9', 'Imported')] }],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+    await exportRun;
+
+    const expectedRecord: PlaylistExportData = {
+      spotifyPlaylistId: 'playlist-1',
+      spotifySnapshotId: '',
+      playlistName: 'Road Trip',
+      navidromePlaylistId: 'navidrome-9',
+      exportedAt: RECONCILED_AT,
+      trackCount: 1,
+      tracks: {},
+      statistics: { total: 0, matched: 0, unmatched: 0, ambiguous: 0 },
+    };
+    expect(loadPlaylistExportData('playlist-1')).toEqual(expectedRecord);
+    expect(exportCache.get('playlist-1')).toEqual(expectedRecord);
+  });
+
+  it('leaves the browser cache alone for an owned playlist', async () => {
+    answerSync(reconciledSummary);
+
+    const exportRun = exportPlaylistsThroughServer(options());
+    await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+    await exportRun;
+
+    expect(loadPlaylistExportData('playlist-1')).toBeUndefined();
+    expect(setTrackExportCache).not.toHaveBeenCalled();
   });
 });

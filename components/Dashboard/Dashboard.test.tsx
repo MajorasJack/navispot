@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import type { SpotifyTrack } from '@/types/spotify';
 import type { SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import { SERVER_SYNC_POLL_MS } from '@/components/SelfHosted/useServerSync';
+import { ACCESS_CODE_STORAGE_KEY } from '@/components/SelfHosted/useSelfHostedStatus';
 
 const { exportPlaylistMock, getAllPlaylistTracksMock, refreshDataMock, toastMock } = vi.hoisted(() => ({
   exportPlaylistMock: vi.fn(),
@@ -181,6 +182,19 @@ describe('Dashboard export in self-hosted mode', () => {
       'spotify:track:t1',
       'spotify:track:t2',
     ]);
+  });
+
+  it('sends the access code saved after the dashboard loaded', async () => {
+    render(<Dashboard />);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/self-hosted/status', expect.anything()),
+    );
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
+
+    await exportSelectedPlaylist();
+
+    const submission = fetchMock.mock.calls.find(isSnapshotSubmission)!;
+    expect((submission[1]!.headers as Record<string, string>)['X-NaviSpot-Access-Code']).toBe('saved-later-code');
   });
 
   it('never exports the playlist from the browser', async () => {

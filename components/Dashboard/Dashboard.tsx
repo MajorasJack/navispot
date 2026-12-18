@@ -70,7 +70,11 @@ import { PlaylistTableItem, PlaylistInfo } from "@/types/playlist-table"
 import { TrackMatch } from "@/types/matching"
 import { ImportedPlaylist } from "@/types/public-playlist"
 import { useToast } from "@/components/Toast"
-import { exportPlaylistsThroughServer, useServerSync } from "@/components/SelfHosted/useServerSync"
+import {
+  exportPlaylistsThroughServer,
+  resolveServerExportAccessCode,
+  useServerSync,
+} from "@/components/SelfHosted/useServerSync"
 import { getJSON, setJSONWithQuotaFallback } from "@/lib/storage"
 import { trackKey as getTrackKey } from "@/lib/spotify/track-identity"
 import { getChangedPlaylistIds } from "@/lib/dashboard/refresh-change-detection"
@@ -1032,16 +1036,18 @@ export function Dashboard() {
 
       // Self-hosted mode exports playlists on the server; Liked Songs (always the first item) stay in the browser
       const isLikedSongsItem = (item: ExportableItem): boolean => "isLikedSongs" in item && !!item.isLikedSongs
-      const serverPlaylists = serverSync.isAvailable ? itemsToExport.filter((item) => !isLikedSongsItem(item)) : []
+      const serverAccessCode = resolveServerExportAccessCode(serverSync)
+      const serverPlaylists = serverAccessCode !== null ? itemsToExport.filter((item) => !isLikedSongsItem(item)) : []
       const browserItems = serverPlaylists.length > 0 ? itemsToExport.filter(isLikedSongsItem) : itemsToExport
-      if (serverPlaylists.length > 0) {
+      if (serverAccessCode !== null && serverPlaylists.length > 0) {
         hasFailedExport = !(await exportPlaylistsThroughServer({
           playlists: serverPlaylists,
-          accessCode: serverSync.accessCode,
+          accessCode: serverAccessCode,
           isPublic: exportPlaylistsAsPublic,
           signal,
           spotifyClient,
           setSelectedPlaylistsStats,
+          setTrackExportCache,
           toast,
           refreshNavidromePlaylists: refreshData,
         }))

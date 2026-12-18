@@ -11,6 +11,18 @@ export const SERVER_SYNC_POLL_MS = 2_000;
 /** How long the browser waits for one playlist before leaving it to finish in the background. */
 export const SERVER_SYNC_WAIT_LIMIT_MS = 10 * 60_000;
 
+/** A non-2xx answer from the sync API, carrying the server's error message and the HTTP status. */
+export class SyncRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'SyncRequestError';
+  }
+}
+
+/** Reports whether a sync API failure means the access code was refused or rate-limited. */
+export const isAuthFailure = (error: unknown): boolean =>
+  error instanceof SyncRequestError && (error.status === 401 || error.status === 429);
+
 const readServerError = async (response: Response): Promise<string> => {
   try {
     const body = (await response.json()) as { error?: unknown };
@@ -25,7 +37,7 @@ const requestSyncApi = async <T>(init: RequestInit, accessCode: string): Promise
     headers: { ...(init.headers as Record<string, string>), [ACCESS_CODE_HEADER]: accessCode },
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error(await readServerError(response));
+  if (!response.ok) throw new SyncRequestError(await readServerError(response), response.status);
   return (await response.json()) as T;
 };
 
@@ -48,8 +60,8 @@ export const toSnapshotTrack = (track: SpotifyTrack): SnapshotTrack => ({
 /**
  * Sends a playlist snapshot for the server to export.
  *
- * Resolves with the stored playlist's summary, whose `snapshotAt` marks this submission. Rejects with the
- * server's error message on a non-2xx answer.
+ * Resolves with the stored playlist's summary, whose `snapshotAt` marks this submission. Rejects with a
+ * `SyncRequestError` holding the server's error message on a non-2xx answer.
  */
 export const submitPlaylistSnapshot = async (
   snapshot: PlaylistSnapshot,
@@ -71,7 +83,7 @@ export const submitPlaylistSnapshot = async (
 /**
  * Lists the progress of every playlist the server syncs.
  *
- * Rejects with the server's error message on a non-2xx answer.
+ * Rejects with a `SyncRequestError` holding the server's error message on a non-2xx answer.
  */
 export const fetchSyncedPlaylists = async (
   accessCode: string,
