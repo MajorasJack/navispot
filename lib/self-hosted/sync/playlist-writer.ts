@@ -143,6 +143,31 @@ const syncVisibility = async (
 };
 
 /**
+ * Tags a playlist that was created but not fully populated, so the next run adopts it
+ * by comment instead of creating a second one. A failure here must not hide the create error.
+ */
+const markPartialCreate = async (
+  client: PlaylistWriterClient,
+  input: PlaylistWriteInput,
+  navidromePlaylistId: string,
+  signal: AbortSignal,
+): Promise<void> => {
+  try {
+    await client.updatePlaylistComment(navidromePlaylistId, {
+      spotifyPlaylistId: input.spotifyPlaylistId,
+      navidromePlaylistId,
+      spotifySnapshotId: input.spotifySnapshotId,
+      exportedAt: input.writtenAt,
+      trackCount: 0,
+    }, signal);
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error;
+    }
+  }
+};
+
+/**
  * Writes a synced Navidrome playlist so its songs follow `songIds` exactly, including duplicates.
  *
  * The playlist is found by its stored id, then by the Spotify playlist id recorded in its comment.
@@ -171,6 +196,9 @@ export const writeSyncedPlaylist = (
   } else {
     const created = await client.createPlaylist(input.name, input.songIds, input.isPublic, signal);
     if (!created.success) {
+      if (created.id) {
+        await markPartialCreate(client, input, created.id, signal);
+      }
       throw new PlaylistWriteError(created.error ?? 'Failed to create playlist');
     }
     navidromePlaylistId = created.id;

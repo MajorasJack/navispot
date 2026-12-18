@@ -200,6 +200,55 @@ describe('writeSyncedPlaylist', () => {
     await expect(attempt).rejects.toBeInstanceOf(PlaylistWriteError);
   });
 
+  it('tags a partially created playlist with its comment before throwing the create error', async () => {
+    const client = makeClient({
+      createPlaylist: vi.fn(async () => ({ id: 'nd-partial', success: false, error: 'Track insert failed: 500' })),
+    });
+
+    const attempt = writeSyncedPlaylist(client, makeInput(), signal);
+
+    await expect(attempt).rejects.toThrow(new PlaylistWriteError('Track insert failed: 500'));
+    expect(client.updatePlaylistComment).toHaveBeenCalledWith(
+      'nd-partial',
+      {
+        spotifyPlaylistId,
+        navidromePlaylistId: 'nd-partial',
+        spotifySnapshotId: 'snap-1',
+        exportedAt: '2026-12-18T10:00:00.000Z',
+        trackCount: 0,
+      },
+      signal,
+    );
+  });
+
+  it('throws the create error when tagging a partially created playlist also fails', async () => {
+    const client = makeClient({
+      createPlaylist: vi.fn(async () => ({ id: 'nd-partial', success: false, error: 'Track insert failed: 500' })),
+      updatePlaylistComment: vi.fn(async () => Promise.reject(new Error('comment failed'))),
+    });
+
+    const attempt = writeSyncedPlaylist(client, makeInput(), signal);
+
+    await expect(attempt).rejects.toThrow(new PlaylistWriteError('Track insert failed: 500'));
+  });
+
+  it('adopts a partially created playlist on the next run without creating another', async () => {
+    const partial = makePlaylist({ id: 'nd-partial', songCount: 0 });
+    const client = makeClient({
+      createPlaylist: vi.fn(async () => ({ id: 'nd-partial', success: false, error: 'Track insert failed: 500' })),
+    });
+    await writeSyncedPlaylist(client, makeInput(), signal).catch(() => undefined);
+    const retryClient = makeClient({
+      getPlaylists: vi.fn(async () => [partial]),
+      getPlaylist: vi.fn(async () => ({ playlist: partial, tracks: [] })),
+    });
+
+    const result = await writeSyncedPlaylist(retryClient, makeInput(), signal);
+
+    expect(retryClient.createPlaylist).not.toHaveBeenCalled();
+    expect(result.navidromePlaylistId).toBe('nd-partial');
+  });
+
   it('creates an empty playlist and records a track count of 0', async () => {
     const client = makeClient();
 
