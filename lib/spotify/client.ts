@@ -185,7 +185,7 @@ export class SpotifyClient {
   }
 
   async getAllPlaylists(signal?: AbortSignal, bypassCache: boolean = false): Promise<SpotifyPlaylist[]> {
-    const allPlaylists: SpotifyPlaylist[] = [];
+    const playlistsById = new Map<string, SpotifyPlaylist>();
     let offset = 0;
     const limit = 50;
 
@@ -194,13 +194,17 @@ export class SpotifyClient {
       if (!Array.isArray(response.items) || response.items.length === 0) {
         break;
       }
-      allPlaylists.push(...response.items);
+      // Spotify orders the library by recent activity, so a playlist edited
+      // mid-fetch can move and come back on a later page.
+      response.items
+        .filter((playlist) => !playlistsById.has(playlist.id))
+        .forEach((playlist) => playlistsById.set(playlist.id, playlist));
 
       if (!response.next) break;
       offset += limit;
     }
 
-    return allPlaylists;
+    return [...playlistsById.values()];
   }
 
   /**

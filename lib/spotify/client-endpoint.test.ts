@@ -263,6 +263,24 @@ describe('SpotifyClient playlist error handling (regression for issue #9)', () =
     expect(playlists).toEqual([]);
   });
 
+  it('getAllPlaylists keeps the first copy of a playlist Spotify returns on two pages', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({
+        items: [{ id: 'p1', name: 'First' }, { id: 'p2', name: 'Moved' }],
+        next: 'next-url',
+        total: 3,
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        items: [{ id: 'p2', name: 'Moved' }, { id: 'p3', name: 'Third' }],
+        next: null,
+        total: 3,
+      }));
+
+    const playlists = await client.getAllPlaylists();
+
+    expect(playlists.map((playlist) => playlist.id)).toEqual(['p1', 'p2', 'p3']);
+  });
+
   it('SpotifyApiError caps the stored body at MAX_ERROR_BODY_CHARS', async () => {
     // Simulate a misbehaving CDN returning a giant HTML error page.
     // The client retries 5xx up to 3 times, so each attempt needs a fresh
