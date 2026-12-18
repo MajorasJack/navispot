@@ -2,10 +2,23 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NavidromeApiClient } from '@/lib/navidrome/client';
 import type { SelfHostedConfig } from './config';
+import { createReconciler, type ReconcilerOptions } from './reconciler';
 import { getSelfHostedRuntime, startSelfHostedRuntime } from './runtime';
 import { DATABASE_FILE_NAME } from './store/database';
+
+vi.mock('./reconciler', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./reconciler')>();
+  return {
+    ...actual,
+    createReconciler: vi.fn((options: ReconcilerOptions) => {
+      const reconciler = actual.createReconciler(options);
+      return { start: vi.fn(reconciler.start), wake: vi.fn(reconciler.wake), stop: vi.fn(reconciler.stop) };
+    }),
+  };
+});
 
 const RUNTIME_KEY = Symbol.for('navispot.selfHostedRuntime');
 
@@ -26,6 +39,8 @@ describe('startSelfHostedRuntime', () => {
 
   beforeEach(() => {
     temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'navispot-runtime-'));
+    vi.mocked(createReconciler).mockClear();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Navidrome is unreachable in tests')));
   });
 
   afterEach(async () => {
@@ -34,6 +49,8 @@ describe('startSelfHostedRuntime', () => {
     if (runtime?.database?.isOpen) runtime.database.close();
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_KEY];
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('returns null when self-hosted mode is off', () => {
@@ -59,6 +76,7 @@ describe('startSelfHostedRuntime', () => {
     expect(runtime).toMatchObject({
       database: null,
       reconciler: null,
+      navidrome: null,
       storeError: expect.stringMatching(/ENOTDIR|EEXIST|not a directory/i),
     });
   });
@@ -85,5 +103,32 @@ describe('startSelfHostedRuntime', () => {
     expect(runtime?.storeError).toBeNull();
     expect(runtime?.reconciler).not.toBeNull();
     expect(fs.existsSync(path.join(dataDir, DATABASE_FILE_NAME))).toBe(true);
+  });
+
+  it('builds a Navidrome client when the store opens', () => {
+    const runtime = startSelfHostedRuntime(enabledConfig(path.join(temporaryDirectory, 'data')));
+
+    expect(runtime?.navidrome).toBeInstanceOf(NavidromeApiClient);
+  });
+
+  it('wakes the reconciler once, after starting it', () => {
+    const runtime = startSelfHostedRuntime(enabledConfig(path.join(temporaryDirectory, 'data')));
+
+    const start = vi.mocked(runtime?.reconciler?.start);
+    const wake = vi.mocked(runtime?.reconciler?.wake);
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(start?.mock.invocationCallOrder[0]).toBeLessThan(wake?.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('logs a failing tick with the secrets redacted', () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const config = enabledConfig(path.join(temporaryDirectory, 'data'));
+    if (!config.enabled) throw new Error('Expected an enabled config');
+    startSelfHostedRuntime(config);
+    const { onError } = vi.mocked(createReconciler).mock.calls[0][0];
+
+    onError(new Error(`login rejected for ${config.navidrome.password}`));
+
+    expect(errorLog).toHaveBeenCalledWith('NaviSpot reconciler tick failed: login rejected for [redacted]');
   });
 });

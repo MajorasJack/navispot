@@ -343,9 +343,10 @@ export const markReconciled = (
 /**
  * Returns the ids of the playlists due a reconcile, least recently reconciled first.
  *
- * A playlist is due when it has never been reconciled, has pending tracks, or the library was
- * scanned after its last reconcile. A playlist whose last reconcile ended with an error is not due
- * until `retryAfterErrorMs` has passed since that reconcile.
+ * A playlist is due when it has never been reconciled, its snapshot was saved after its last
+ * reconcile, it has pending tracks, or the library was scanned after its last reconcile. A playlist
+ * whose last reconcile ended with an error is not due until `retryAfterErrorMs` has passed since
+ * that reconcile.
  */
 export const findDuePlaylistIds = (
   database: DatabaseSync,
@@ -358,6 +359,7 @@ export const findDuePlaylistIds = (
          WHERE (playlist.last_error IS NULL OR playlist.last_reconciled_at IS NULL OR playlist.last_reconciled_at <= :retryAfter)
            AND (
              playlist.last_reconciled_at IS NULL
+             OR playlist.snapshot_at > playlist.last_reconciled_at
              OR (:libraryScannedAt IS NOT NULL AND :libraryScannedAt > playlist.last_reconciled_at)
              OR EXISTS (
                SELECT 1 FROM playlist_tracks AS track

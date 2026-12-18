@@ -384,6 +384,22 @@ describe('playlist store', () => {
       expect(findDue(SCANNED_AT)).toEqual([]);
     });
 
+    it('is due when a snapshot whose tracks all carried over was saved after the last reconcile', () => {
+      const snapshot = buildSnapshot([buildTrack()]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      recordTrackOutcomes(
+        database,
+        snapshot.spotifyPlaylistId,
+        FIRST_SAVE,
+        [{ position: 0, state: 'matched', navidromeSongId: randomText('song') }],
+        MATCHED_AT
+      );
+      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT, null);
+      saveSnapshot(database, snapshot, SECOND_SAVE);
+
+      expect(findDue(null)).toEqual([snapshot.spotifyPlaylistId]);
+    });
+
     it('is not due while an errored playlist is waiting to retry', () => {
       savePendingWithError('2026-12-05T09:59:30.000Z');
 
