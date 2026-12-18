@@ -4,8 +4,9 @@ import type { Dispatch, SetStateAction } from 'react';
 import {
   SERVER_SYNC_POLL_MS,
   SERVER_SYNC_WAIT_LIMIT_MS,
+  SERVER_EXPORT_ACCESS_CODE_REQUIRED,
   exportPlaylistsThroughServer,
-  resolveServerExportAccessCode,
+  resolveServerExportRoute,
   useServerSync,
   type ServerExportOptions,
 } from './useServerSync';
@@ -76,78 +77,111 @@ describe('useServerSync', () => {
     vi.unstubAllGlobals();
   });
 
-  it('is unavailable when self-hosted mode is off', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ enabled: false }));
-    vi.stubGlobal('fetch', fetchMock);
+  it('reports an unknown status until the server answers', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
 
     const { result } = renderHook(() => useServerSync());
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(result.current.isAvailable).toBe(false);
+    expect(result.current.status).toBeNull();
   });
 
-  it('is unavailable when the access code was not accepted', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ enabled: true }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useServerSync());
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(result.current.isAvailable).toBe(false);
-  });
-
-  it('is available with the stored access code once the checks are reported', async () => {
+  it('reports the status with the stored access code it sent', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'stored-code-123');
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ enabled: true, checks: healthyChecks })));
 
     const { result } = renderHook(() => useServerSync());
 
-    await waitFor(() => expect(result.current.isAvailable).toBe(true));
+    await waitFor(() => expect(result.current.status).toEqual({ enabled: true, checks: healthyChecks }));
     expect(result.current.accessCode).toBe('stored-code-123');
   });
 });
 
-describe('resolveServerExportAccessCode', () => {
+describe('resolveServerExportRoute', () => {
+  const fetchMock = vi.fn();
+  const signal = new AbortController().signal;
+  const sentAccessCode = (): string | undefined =>
+    (fetchMock.mock.calls[0][1].headers as Record<string, string>)['X-NaviSpot-Access-Code'];
+
   beforeEach(() => {
     window.localStorage.clear();
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
   });
 
-  it('uses the code saved since the status was checked', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('uses the server with the checked code when the status reported checks', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'checked-code');
+
+    const route = await resolveServerExportRoute(
+      { status: { enabled: true, checks: healthyChecks }, accessCode: 'checked-code' },
+      signal,
+    );
+
+    expect(route).toEqual({ kind: 'server', accessCode: 'checked-code' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('waits for the status with the saved code when none is known yet', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'stored-code');
+    fetchMock.mockResolvedValue(jsonResponse({ enabled: true, checks: healthyChecks }));
+
+    const route = await resolveServerExportRoute({ status: null, accessCode: 'stored-code' }, signal);
+
+    expect(route).toEqual({ kind: 'server', accessCode: 'stored-code' });
+    expect(sentAccessCode()).toBe('stored-code');
+  });
+
+  it('rechecks a code saved since the status was checked', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
+    fetchMock.mockResolvedValue(jsonResponse({ enabled: true, checks: healthyChecks }));
 
-    const accessCode = resolveServerExportAccessCode({ isAvailable: true, isEnabled: true, accessCode: 'checked-code' });
+    const route = await resolveServerExportRoute(
+      { status: { enabled: true, checks: healthyChecks }, accessCode: 'checked-code' },
+      signal,
+    );
 
-    expect(accessCode).toBe('saved-later-code');
+    expect(route).toEqual({ kind: 'server', accessCode: 'saved-later-code' });
+    expect(sentAccessCode()).toBe('saved-later-code');
   });
 
-  it('falls back to the checked code when none is stored', () => {
-    const accessCode = resolveServerExportAccessCode({ isAvailable: true, isEnabled: true, accessCode: 'checked-code' });
-
-    expect(accessCode).toBe('checked-code');
-  });
-
-  it('tries a newly stored code when the checked one was refused', () => {
-    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
-
-    const accessCode = resolveServerExportAccessCode({ isAvailable: false, isEnabled: true, accessCode: '' });
-
-    expect(accessCode).toBe('saved-later-code');
-  });
-
-  it('keeps the browser export when the refused code is still the stored one', () => {
+  it('asks for the access code when the server did not accept it', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'refused-code');
 
-    const accessCode = resolveServerExportAccessCode({ isAvailable: false, isEnabled: true, accessCode: 'refused-code' });
+    const route = await resolveServerExportRoute({ status: { enabled: true }, accessCode: 'refused-code' }, signal);
 
-    expect(accessCode).toBeNull();
+    expect(route).toEqual({ kind: 'needs-access-code' });
   });
 
-  it('keeps the browser export when self-hosted mode is off', () => {
+  it('asks for the access code when a newly saved code is refused too', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'saved-later-code');
+    fetchMock.mockResolvedValue(jsonResponse({ enabled: true }));
 
-    const accessCode = resolveServerExportAccessCode({ isAvailable: false, isEnabled: false, accessCode: '' });
+    const route = await resolveServerExportRoute({ status: { enabled: true }, accessCode: '' }, signal);
 
-    expect(accessCode).toBeNull();
+    expect(route).toEqual({ kind: 'needs-access-code' });
+  });
+
+  it('exports in the browser when self-hosted mode is off', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ enabled: false }));
+
+    const route = await resolveServerExportRoute({ status: null, accessCode: '' }, signal);
+
+    expect(route).toEqual({ kind: 'browser' });
+  });
+
+  it('exports in the browser when the status cannot be loaded', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const route = await resolveServerExportRoute({ status: null, accessCode: '' }, signal);
+
+    expect(route).toEqual({ kind: 'browser' });
+  });
+
+  it('names the place to enter the access code', () => {
+    expect(SERVER_EXPORT_ACCESS_CODE_REQUIRED).toBe('Enter your access code in Settings → Self-hosted to export playlists');
   });
 });
 
@@ -423,5 +457,94 @@ describe('exportPlaylistsThroughServer', () => {
 
     expect(loadPlaylistExportData('playlist-1')).toBeUndefined();
     expect(setTrackExportCache).not.toHaveBeenCalled();
+  });
+  describe('with two playlists', () => {
+    const twoPlaylists = [
+      { id: 'playlist-1', name: 'Road Trip', snapshot_id: 'snapshot-abc' },
+      { id: 'playlist-2', name: 'Workout', snapshot_id: 'snapshot-def' },
+    ];
+    const reconciledFor = (spotifyPlaylistId: string): SyncedPlaylistSummary => ({ ...reconciledSummary, spotifyPlaylistId });
+
+    beforeEach(() => {
+      statsRows = [statsRow, { ...statsRow, id: 'playlist-2', name: 'Workout', total: 3 }];
+    });
+
+    it('sends both playlists before the first poll', async () => {
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        init.method === 'POST'
+          ? jsonResponse({ playlist: summary({ spotifyPlaylistId: JSON.parse(init.body as string).spotifyPlaylistId }) }, 202)
+          : jsonResponse({ playlists: [reconciledFor('playlist-1'), reconciledFor('playlist-2')] }),
+      );
+
+      const exportRun = exportPlaylistsThroughServer(options({ playlists: twoPlaylists }));
+      await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+      await exportRun;
+
+      expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'POST', 'GET']);
+      expect(statsRows.map((row) => row.status)).toEqual(['exported', 'exported']);
+    });
+
+    it('still sends the second playlist when loading the first from Spotify fails', async () => {
+      spotifyClient.getAllPlaylistTracks.mockImplementation(async (playlistId: string) => {
+        if (playlistId === 'playlist-1') throw new Error('Spotify is unavailable');
+        return [{ track: track('t1', 'First'), added_at: '' }];
+      });
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        init.method === 'POST'
+          ? jsonResponse({ playlist: summary({ spotifyPlaylistId: 'playlist-2' }) }, 202)
+          : jsonResponse({ playlists: [reconciledFor('playlist-2')] }),
+      );
+
+      const exportRun = exportPlaylistsThroughServer(options({ playlists: twoPlaylists }));
+      await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS);
+      const isClean = await exportRun;
+
+      const postedIds = fetchMock.mock.calls
+        .filter(([, init]) => init.method === 'POST')
+        .map(([, init]) => JSON.parse(init.body).spotifyPlaylistId);
+      expect(postedIds).toEqual(['playlist-2']);
+      expect(toast.showError).toHaveBeenCalledWith('"Road Trip" could not be sent to the server: Spotify is unavailable');
+      expect(statsRows[0]).toMatchObject({ status: 'exported', failed: 2 });
+      expect(isClean).toBe(false);
+    });
+
+    it('stops polling with one error when the access code is refused while polling', async () => {
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        init.method === 'POST'
+          ? jsonResponse({ playlist: summary({ spotifyPlaylistId: JSON.parse(init.body as string).spotifyPlaylistId }) }, 202)
+          : jsonResponse({ error: 'Access code required' }, 401),
+      );
+
+      const exportRun = exportPlaylistsThroughServer(options({ playlists: twoPlaylists }));
+      await vi.advanceTimersByTimeAsync(SERVER_SYNC_POLL_MS * 5);
+      const isClean = await exportRun;
+
+      expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'GET')).toHaveLength(1);
+      expect(toast.showError).toHaveBeenCalledTimes(1);
+      expect(toast.showError).toHaveBeenCalledWith('Access code required');
+      expect(isClean).toBe(false);
+    });
+
+    it('marks every playlist not yet sent as failed when the access code is refused', async () => {
+      statsRows = [...statsRows, { ...statsRow, id: 'playlist-3', name: 'Chill', total: 4 }];
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        JSON.parse(init.body as string).spotifyPlaylistId === 'playlist-1'
+          ? jsonResponse({ playlist: summary() }, 202)
+          : jsonResponse({ error: 'Too many attempts; try again later' }, 429),
+      );
+
+      const isClean = await exportPlaylistsThroughServer(
+        options({ playlists: [...twoPlaylists, { id: 'playlist-3', name: 'Chill', snapshot_id: 'snapshot-ghi' }] }),
+      );
+
+      expect(statsRows.map(({ status, failed }) => ({ status, failed }))).toEqual([
+        { status: 'exported', failed: 0 },
+        { status: 'exported', failed: 3 },
+        { status: 'exported', failed: 4 },
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(toast.showError).toHaveBeenCalledTimes(1);
+      expect(isClean).toBe(false);
+    });
   });
 });

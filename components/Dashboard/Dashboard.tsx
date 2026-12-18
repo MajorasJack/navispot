@@ -71,8 +71,10 @@ import { TrackMatch } from "@/types/matching"
 import { ImportedPlaylist } from "@/types/public-playlist"
 import { useToast } from "@/components/Toast"
 import {
+  SERVER_EXPORT_ACCESS_CODE_REQUIRED,
   exportPlaylistsThroughServer,
-  resolveServerExportAccessCode,
+  markPlaylistsUnsent,
+  resolveServerExportRoute,
   useServerSync,
 } from "@/components/SelfHosted/useServerSync"
 import { getJSON, setJSONWithQuotaFallback } from "@/lib/storage"
@@ -1036,13 +1038,18 @@ export function Dashboard() {
 
       // Self-hosted mode exports playlists on the server; Liked Songs (always the first item) stay in the browser
       const isLikedSongsItem = (item: ExportableItem): boolean => "isLikedSongs" in item && !!item.isLikedSongs
-      const serverAccessCode = resolveServerExportAccessCode(serverSync)
-      const serverPlaylists = serverAccessCode !== null ? itemsToExport.filter((item) => !isLikedSongsItem(item)) : []
-      const browserItems = serverPlaylists.length > 0 ? itemsToExport.filter(isLikedSongsItem) : itemsToExport
-      if (serverAccessCode !== null && serverPlaylists.length > 0) {
+      const serverPlaylists = itemsToExport.filter((item) => !isLikedSongsItem(item))
+      const exportRoute =
+        serverPlaylists.length > 0 ? await resolveServerExportRoute(serverSync, signal) : { kind: "browser" as const }
+      const browserItems = exportRoute.kind === "browser" ? itemsToExport : itemsToExport.filter(isLikedSongsItem)
+      if (exportRoute.kind === "needs-access-code") {
+        hasFailedExport = true
+        toast.showError(SERVER_EXPORT_ACCESS_CODE_REQUIRED)
+        markPlaylistsUnsent(serverPlaylists.map(({ id }) => id), setSelectedPlaylistsStats)
+      } else if (exportRoute.kind === "server") {
         hasFailedExport = !(await exportPlaylistsThroughServer({
           playlists: serverPlaylists,
-          accessCode: serverAccessCode,
+          accessCode: exportRoute.accessCode,
           isPublic: exportPlaylistsAsPublic,
           signal,
           spotifyClient,

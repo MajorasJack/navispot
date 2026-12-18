@@ -173,7 +173,7 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 
 #### Exporting playlists on the server
 
-Once you have entered the access code, exporting a playlist hands it to the NaviSpot server instead of running it in your browser. You can close the tab straight away; the server finishes the job.
+Once you have entered the access code, exporting a playlist hands it to the NaviSpot server instead of running it in your browser. Once every playlist shows as sent, you can close the tab and the server finishes the matching. Until the server has accepted your access code, playlists are not exported at all: NaviSpot asks you to enter it in **Settings → Self-hosted** first.
 
 - The server keeps a copy of each exported Spotify playlist. About every 30 seconds it matches any songs it has not checked yet against Navidrome, then writes the Navidrome playlist with the matched songs in Spotify order.
 - It recognises its own playlists by a note in the Navidrome playlist's comment, so exporting the same playlist again updates that playlist rather than creating a second one.

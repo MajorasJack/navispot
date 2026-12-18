@@ -17,6 +17,21 @@ export const readStoredAccessCode = (): string => {
   }
 }
 
+/**
+ * Fetches the self-hosted status from the server, sending the access code when there is one.
+ *
+ * Rejects when the request fails or the server answers with a non-2xx status.
+ */
+export const fetchSelfHostedStatus = async (accessCode: string, signal?: AbortSignal): Promise<SelfHostedStatus> => {
+  const response = await fetch(STATUS_ENDPOINT, {
+    headers: accessCode ? { [ACCESS_CODE_HEADER]: accessCode } : {},
+    cache: "no-store",
+    signal,
+  })
+  if (!response.ok) throw new Error(`Status request failed: ${response.status}`)
+  return (await response.json()) as SelfHostedStatus
+}
+
 export interface SelfHostedStatusState {
   status: SelfHostedStatus | null
   isLoading: boolean
@@ -42,15 +57,7 @@ export const useSelfHostedStatus = (isActive: boolean): SelfHostedStatusState =>
     if (!isActive) return
 
     const abortController = new AbortController()
-    fetch(STATUS_ENDPOINT, {
-      headers: accessCode ? { [ACCESS_CODE_HEADER]: accessCode } : {},
-      cache: "no-store",
-      signal: abortController.signal,
-    })
-      .then((response) => {
-        if (!response.ok) throw new Error(`Status request failed: ${response.status}`)
-        return response.json() as Promise<SelfHostedStatus>
-      })
+    fetchSelfHostedStatus(accessCode, abortController.signal)
       .then((fetchedStatus) => {
         setStatus(fetchedStatus)
         setIsLoading(false)

@@ -2,7 +2,11 @@
 
 import type { Dispatch, SetStateAction } from "react"
 import type { SelectedPlaylist } from "@/components/Dashboard/SelectedPlaylistsPanel"
-import { readStoredAccessCode, useSelfHostedStatus } from "@/components/SelfHosted/useSelfHostedStatus"
+import {
+  fetchSelfHostedStatus,
+  readStoredAccessCode,
+  useSelfHostedStatus,
+} from "@/components/SelfHosted/useSelfHostedStatus"
 import { savePlaylistExportData, type PlaylistExportData, type PlaylistExportDataV2 } from "@/lib/export/track-export-cache"
 import {
   SERVER_SYNC_POLL_MS,
@@ -14,43 +18,73 @@ import {
   toSnapshotTrack,
 } from "@/lib/self-hosted/sync-client"
 import type { SyncedPlaylistSummary } from "@/lib/self-hosted/sync/types"
+import type { SelfHostedStatus } from "@/lib/self-hosted/types"
 import type { SpotifyPlaylistTrack, SpotifyTrack } from "@/types/spotify"
 
 export { SERVER_SYNC_POLL_MS, SERVER_SYNC_WAIT_LIMIT_MS }
 
+export const SERVER_EXPORT_ACCESS_CODE_REQUIRED = "Enter your access code in Settings → Self-hosted to export playlists"
+
 export interface ServerSyncState {
-  isAvailable: boolean
-  isEnabled: boolean
+  status: SelfHostedStatus | null
   accessCode: string
 }
 
+export type ServerExportRoute =
+  | { kind: "browser" }
+  | { kind: "server"; accessCode: string }
+  | { kind: "needs-access-code" }
+
 /**
- * Reports whether the dashboard can export playlists through the self-hosted server.
+ * Reports the self-hosted status the dashboard last loaded, and the access code it sent with it.
  *
- * Available once the server reports self-hosted mode with its connection checks, which it only does after
- * accepting the access code it was sent; `accessCode` is that code.
+ * `status` is null until the server has answered.
  */
 export const useServerSync = (): ServerSyncState => {
   const { status, accessCode } = useSelfHostedStatus(true)
-  return {
-    isAvailable: status?.enabled === true && status.checks !== undefined,
-    isEnabled: status?.enabled === true,
-    accessCode,
+  return { status, accessCode }
+}
+
+const loadStatus = async (accessCode: string, signal: AbortSignal): Promise<SelfHostedStatus | null> => {
+  try {
+    return await fetchSelfHostedStatus(accessCode, signal)
+  } catch (error) {
+    if (signal.aborted) throw error
+    return null
   }
 }
 
 /**
- * Chooses the access code an export starting now should send to the server, or null to export in the browser.
+ * Decides where an export starting now sends its playlists.
  *
- * The code saved in this browser wins over the one the status check used, so a code saved after the
- * dashboard loaded is sent. When the checked code was refused, a different saved code is still tried; the
- * server answers 401 if it is wrong too.
+ * When the status is not known yet, or a different access code has been saved in this browser since it was
+ * loaded, the status is fetched again with the saved code first. Hosted mode exports in the browser. In
+ * self-hosted mode playlists go to the server with the accepted code, or, when the server has not accepted
+ * a code, are not exported at all (`needs-access-code`), so they never fall back to the browser silently.
+ * A status that cannot be loaded keeps the last known one, and with none exports in the browser.
  */
-export const resolveServerExportAccessCode = ({ isAvailable, isEnabled, accessCode }: ServerSyncState): string | null => {
+export const resolveServerExportRoute = async (
+  { status, accessCode }: ServerSyncState,
+  signal: AbortSignal,
+): Promise<ServerExportRoute> => {
   const storedCode = readStoredAccessCode()
-  if (isAvailable) return storedCode || accessCode
-  return isEnabled && storedCode !== "" && storedCode !== accessCode ? storedCode : null
+  const isStale = status === null || (storedCode !== "" && storedCode !== accessCode)
+  const currentStatus = isStale ? ((await loadStatus(storedCode, signal)) ?? status) : status
+
+  if (currentStatus?.enabled !== true) return { kind: "browser" }
+  return currentStatus.checks !== undefined
+    ? { kind: "server", accessCode: isStale ? storedCode : accessCode }
+    : { kind: "needs-access-code" }
 }
+
+/** Shows the given playlists' rows as finished with every track failed, for playlists that were never sent. */
+export const markPlaylistsUnsent = (
+  playlistIds: readonly string[],
+  setSelectedPlaylistsStats: Dispatch<SetStateAction<SelectedPlaylist[]>>,
+): void =>
+  setSelectedPlaylistsStats((rows) =>
+    rows.map((row) => (playlistIds.includes(row.id) ? { ...row, status: "exported", failed: row.total, progress: 100 } : row)),
+  )
 
 export interface ServerExportPlaylist {
   id: string
@@ -108,19 +142,18 @@ const loadTracks = async (
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-const fetchSummary = async (
-  playlistId: string,
-  options: ServerExportOptions,
-): Promise<SyncedPlaylistSummary | undefined> => {
-  try {
-    return (await fetchSyncedPlaylists(options.accessCode, options.signal)).find(
-      (summary) => summary.spotifyPlaylistId === playlistId,
-    )
-  } catch (error) {
-    if (options.signal.aborted) throw error
-    return undefined
-  }
+interface SubmittedPlaylist {
+  playlist: ServerExportPlaylist
+  snapshotAt: string
 }
+
+interface SubmissionResult {
+  submitted: SubmittedPlaylist[]
+  isClean: boolean
+  isAuthStopped: boolean
+}
+
+type UpdateRow = (playlistId: string, changes: (row: SelectedPlaylist) => Partial<SelectedPlaylist>) => void
 
 const recordImportedExport = (
   playlist: ServerExportPlaylist,
@@ -144,51 +177,16 @@ const recordImportedExport = (
 const percentDone = ({ total, counts }: SyncedPlaylistSummary): number =>
   total > 0 ? Math.round(((total - counts.pending) / total) * 100) : 0
 
-const waitForReconcile = async (
-  playlistId: string,
-  submittedSnapshotAt: string,
-  options: ServerExportOptions,
-  onProgress: (summary: SyncedPlaylistSummary) => void,
-): Promise<SyncedPlaylistSummary | null> => {
-  const deadline = Date.now() + SERVER_SYNC_WAIT_LIMIT_MS
-  while (Date.now() < deadline) {
-    await pause(SERVER_SYNC_POLL_MS, options.signal)
-    const latest = await fetchSummary(playlistId, options)
-    if (!latest) continue
-    if (isReconciled(latest, submittedSnapshotAt)) return latest
-    onProgress(latest)
-  }
-  return null
-}
-
-/**
- * Exports playlists through the self-hosted server instead of matching them in the browser.
- *
- * Each playlist's tracks are submitted as a snapshot, then the server is polled until it has reconciled
- * that snapshot, updating the playlist's stats row as it goes. A failed poll is retried at the next
- * interval. A reconcile error is shown as a warning, and a playlist still matching after
- * `SERVER_SYNC_WAIT_LIMIT_MS` is left to finish in the background. A snapshot the server refuses is
- * reported and its tracks counted as failed, and the next playlist is sent; a refused or rate-limited
- * access code stops the server export with one error instead. A reconciled imported playlist is recorded
- * in the browser export cache, since only owned playlists are found through their Navidrome comment. The
- * Navidrome playlists are refreshed at the end.
- *
- * Resolves true when every playlist finished without an error. Rejects when loading Spotify tracks fails
- * or the signal aborts; snapshots already submitted carry on on the server.
- */
-export const exportPlaylistsThroughServer = async (options: ServerExportOptions): Promise<boolean> => {
-  const { playlists, accessCode, isPublic, signal, spotifyClient, setSelectedPlaylistsStats, toast } = options
-  const updateRow = (playlistId: string, changes: (row: SelectedPlaylist) => Partial<SelectedPlaylist>): void =>
-    setSelectedPlaylistsStats((rows) => rows.map((row) => (row.id === playlistId ? { ...row, ...changes(row) } : row)))
+const submitPlaylists = async (options: ServerExportOptions, updateRow: UpdateRow): Promise<SubmissionResult> => {
+  const { playlists, accessCode, isPublic, signal, spotifyClient, toast } = options
+  const submitted: SubmittedPlaylist[] = []
   let isClean = true
 
-  for (const playlist of playlists) {
+  for (const [index, playlist] of playlists.entries()) {
     updateRow(playlist.id, () => ({ status: "exporting" }))
-    const tracks = await loadTracks(playlist, spotifyClient, signal)
-
-    let submitted: SyncedPlaylistSummary
     try {
-      submitted = await submitPlaylistSnapshot(
+      const tracks = await loadTracks(playlist, spotifyClient, signal)
+      const summary = await submitPlaylistSnapshot(
         {
           spotifyPlaylistId: playlist.id,
           name: playlist.name,
@@ -199,48 +197,126 @@ export const exportPlaylistsThroughServer = async (options: ServerExportOptions)
         accessCode,
         signal,
       )
+      submitted.push({ playlist, snapshotAt: summary.snapshotAt })
     } catch (error) {
       if (signal.aborted) throw error
       isClean = false
-      updateRow(playlist.id, (row) => ({ status: "exported", failed: row.total, progress: 100 }))
       if (isAuthFailure(error)) {
         toast.showError(describeError(error))
-        break
+        markPlaylistsUnsent(
+          playlists.slice(index).map(({ id }) => id),
+          options.setSelectedPlaylistsStats,
+        )
+        return { submitted, isClean, isAuthStopped: true }
       }
+      markPlaylistsUnsent([playlist.id], options.setSelectedPlaylistsStats)
       toast.showError(`"${playlist.name}" could not be sent to the server: ${describeError(error)}`)
-      continue
-    }
-
-    const reconciled = await waitForReconcile(playlist.id, submitted.snapshotAt, options, (summary) =>
-      updateRow(playlist.id, () => ({
-        matched: summary.counts.matched,
-        unmatched: summary.counts["not-found"],
-        progress: percentDone(summary),
-      })),
-    )
-
-    if (!reconciled) {
-      isClean = false
-      updateRow(playlist.id, () => ({ status: "exported", progress: 100 }))
-      toast.showInfo(`"${playlist.name}" is still matching on the server and will finish in the background`)
-      continue
-    }
-
-    updateRow(playlist.id, () => ({
-      status: "exported",
-      progress: 100,
-      matched: reconciled.counts.matched,
-      unmatched: reconciled.counts["not-found"],
-      exported: reconciled.counts.matched,
-    }))
-    if (reconciled.lastError !== null) {
-      isClean = false
-      toast.showWarning(`"${playlist.name}": ${reconciled.lastError}`)
-    } else if (playlist.isImported) {
-      recordImportedExport(playlist, reconciled, options.setTrackExportCache)
     }
   }
 
-  await options.refreshNavidromePlaylists()
+  return { submitted, isClean, isAuthStopped: false }
+}
+
+const finishPlaylist = (
+  { playlist }: SubmittedPlaylist,
+  reconciled: SyncedPlaylistSummary,
+  options: ServerExportOptions,
+  updateRow: UpdateRow,
+): boolean => {
+  updateRow(playlist.id, () => ({
+    status: "exported",
+    progress: 100,
+    matched: reconciled.counts.matched,
+    unmatched: reconciled.counts["not-found"],
+    exported: reconciled.counts.matched,
+  }))
+  if (reconciled.lastError !== null) {
+    options.toast.showWarning(`"${playlist.name}": ${reconciled.lastError}`)
+    return false
+  }
+  if (playlist.isImported) recordImportedExport(playlist, reconciled, options.setTrackExportCache)
+  return true
+}
+
+const waitForServer = async (
+  submitted: SubmittedPlaylist[],
+  options: ServerExportOptions,
+  updateRow: UpdateRow,
+): Promise<boolean> => {
+  const { accessCode, signal, toast } = options
+  const unfinished = new Map(submitted.map((submission) => [submission.playlist.id, submission]))
+  const deadline = Date.now() + SERVER_SYNC_WAIT_LIMIT_MS
+  let isClean = true
+  let isAuthStopped = false
+
+  while (unfinished.size > 0 && Date.now() < deadline) {
+    await pause(SERVER_SYNC_POLL_MS, signal)
+    let summaries: SyncedPlaylistSummary[]
+    try {
+      summaries = await fetchSyncedPlaylists(accessCode, signal)
+    } catch (error) {
+      if (signal.aborted) throw error
+      if (!isAuthFailure(error)) continue
+      toast.showError(describeError(error))
+      isAuthStopped = true
+      break
+    }
+
+    for (const summary of summaries) {
+      const submission = unfinished.get(summary.spotifyPlaylistId)
+      if (!submission) continue
+      if (!isReconciled(summary, submission.snapshotAt)) {
+        updateRow(submission.playlist.id, () => ({
+          matched: summary.counts.matched,
+          unmatched: summary.counts["not-found"],
+          progress: percentDone(summary),
+        }))
+        continue
+      }
+      unfinished.delete(submission.playlist.id)
+      isClean = finishPlaylist(submission, summary, options, updateRow) && isClean
+    }
+  }
+
+  for (const { playlist } of unfinished.values()) {
+    isClean = false
+    updateRow(playlist.id, () => ({ status: "exported", progress: 100 }))
+    if (!isAuthStopped) {
+      toast.showInfo(`"${playlist.name}" is still matching on the server and will finish in the background`)
+    }
+  }
   return isClean
+}
+
+/**
+ * Exports playlists through the self-hosted server instead of matching them in the browser.
+ *
+ * First every playlist's tracks are loaded and submitted as a snapshot, in order. A playlist whose tracks
+ * cannot be loaded or whose snapshot the server refuses is reported and its tracks counted as failed, and
+ * the next playlist is sent; a refused or rate-limited access code stops the submissions with one error and
+ * counts every playlist not yet sent as failed. Then the server is polled every `SERVER_SYNC_POLL_MS` for all
+ * submitted playlists together, updating each stats row until the server has reconciled its snapshot. A
+ * failed poll is retried at the next interval, but a refused or rate-limited access code stops polling with
+ * one error. A reconcile error is shown as a warning, and playlists still matching
+ * `SERVER_SYNC_WAIT_LIMIT_MS` after polling began are left to finish in the background. A reconciled
+ * imported playlist is recorded in the browser export cache, since only owned playlists are found through
+ * their Navidrome comment. The Navidrome playlists are refreshed at the end.
+ *
+ * Resolves true when every playlist finished without an error. Rejects when the signal aborts; snapshots
+ * already submitted carry on on the server.
+ */
+export const exportPlaylistsThroughServer = async (options: ServerExportOptions): Promise<boolean> => {
+  const updateRow: UpdateRow = (playlistId, changes) =>
+    options.setSelectedPlaylistsStats((rows) =>
+      rows.map((row) => (row.id === playlistId ? { ...row, ...changes(row) } : row)),
+    )
+
+  const { submitted, isClean: isSubmissionClean, isAuthStopped } = await submitPlaylists(options, updateRow)
+  if (isAuthStopped) {
+    submitted.forEach(({ playlist }) => updateRow(playlist.id, () => ({ status: "exported", progress: 100 })))
+  }
+  const isWaitClean = isAuthStopped || (await waitForServer(submitted, options, updateRow))
+
+  await options.refreshNavidromePlaylists()
+  return isSubmissionClean && isWaitClean
 }
