@@ -320,22 +320,29 @@ describe('musicbrainz server client', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
-    it('throws when the retry also returns 503', async () => {
+    it('throws after three retries that all return 503', async () => {
       fetchMock.mockImplementation(async () => new Response('', { status: 503, headers: { 'Retry-After': '1' } }))
 
       const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
       const failure = expect(lookup).rejects.toThrow('MusicBrainz is unavailable')
-      await vi.advanceTimersByTimeAsync(2000)
+      await vi.advanceTimersByTimeAsync(10_000)
 
       await failure
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenCalledTimes(4)
     })
 
-    it('throws without waiting when Retry-After asks for more than ten seconds', async () => {
-      fetchMock.mockResolvedValue(new Response('', { status: 503, headers: { 'Retry-After': '120' } }))
+    it('backs off instead when Retry-After asks for more than ten seconds', async () => {
+      fetchMock
+        .mockResolvedValueOnce(new Response('', { status: 503, headers: { 'Retry-After': '120' } }))
+        .mockResolvedValueOnce(searchResponse([]))
 
-      await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc])).rejects.toThrow('MusicBrainz is unavailable')
+      const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      await vi.advanceTimersByTimeAsync(999)
       expect(fetchMock).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+
+      await lookup
+      expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
     it('waits the full Retry-After when it is exactly ten seconds', async () => {
@@ -373,6 +380,96 @@ describe('musicbrainz server client', () => {
 
       expect(groups.get('NOPE')).toEqual([])
       expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('requestWithRetry', () => {
+    const url = 'https://musicbrainz.org/ws/2/recording?query=test&fmt=json'
+    const unavailable = (headers: Record<string, string> = {}): Response => new Response('', { status: 503, headers })
+
+    const requestRecordingDelays = async (): Promise<{ response: Promise<Response>; delays: number[] }> => {
+      const delays: number[] = []
+      const response = client.requestWithRetry(url, undefined, {
+        delay: async (durationMs: number): Promise<void> => void delays.push(durationMs),
+      })
+      response.catch((): void => undefined)
+      await vi.advanceTimersByTimeAsync(10_000)
+      return { response, delays }
+    }
+
+    it('succeeds after two 503 responses, backing off one then two seconds', async () => {
+      fetchMock
+        .mockResolvedValueOnce(unavailable())
+        .mockResolvedValueOnce(unavailable())
+        .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays, calls: fetchMock.mock.calls.length }).toEqual({
+        status: 200,
+        delays: [1000, 2000],
+        calls: 3,
+      })
+    })
+
+    it('throws after four 503 responses, backing off one, two then four seconds', async () => {
+      fetchMock.mockImplementation(async () => unavailable())
+
+      const { response, delays } = await requestRecordingDelays()
+
+      await expect(response).rejects.toThrow('MusicBrainz is unavailable')
+      expect({ delays, calls: fetchMock.mock.calls.length }).toEqual({ delays: [1000, 2000, 4000], calls: 4 })
+    })
+
+    it('waits for Retry-After when it is ten seconds or less', async () => {
+      fetchMock
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': '3' }))
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': '10' }))
+        .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [3000, 10_000] })
+    })
+
+    it('backs off when Retry-After is longer than ten seconds or unreadable', async () => {
+      fetchMock
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': '60' }))
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': 'later' }))
+        .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [1000, 2000] })
+    })
+
+    it('spaces every attempt at least a second apart through the rate queue', async () => {
+      const startTimes: number[] = []
+      const startedAt = Date.now()
+      fetchMock.mockImplementation(async () => {
+        startTimes.push(Date.now() - startedAt)
+        return startTimes.length < 3 ? unavailable() : jsonResponse({ recordings: [] })
+      })
+
+      const { response } = await requestRecordingDelays()
+      await response
+
+      expect(startTimes).toEqual([0, 1000, 2000])
+    })
+  })
+
+  describe('searchReleaseGroupsByRecording retries', () => {
+    it('retries a 503 on the recording search', async () => {
+      fetchMock
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const search = client.searchReleaseGroupsByRecording('Disgracing', 'Song')
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      await expect(search).resolves.toEqual([])
+      expect(fetchMock).toHaveBeenCalledTimes(3)
     })
   })
 

@@ -34,8 +34,8 @@ export const MUSICBRAINZ_USER_AGENT = 'NaviSpot/0.1.0 ( https://github.com/betsh
 const MUSICBRAINZ_BASE_URL = 'https://musicbrainz.org/ws/2'
 const REQUEST_TIMEOUT_MS = 10_000
 const RATE_INTERVAL_MS = 1_000
-const DEFAULT_RETRY_AFTER_SECONDS = 1
 const MAXIMUM_RETRY_AFTER_MS = 10_000
+const RETRY_BACKOFF_MS = [1_000, 2_000, 4_000]
 const PAGE_SIZE = 100
 const MAXIMUM_PAGES = 5
 const ISRCS_PER_REQUEST = 25
@@ -93,26 +93,36 @@ const fetchSearch = (url: string, signal?: AbortSignal): Promise<Response> =>
     })
   })
 
-const retryAfterMs = (response: Response): number => {
-  const seconds = Number.parseInt(response.headers.get('Retry-After') ?? '', 10)
+const retryAfterMs = (response: Response): number | null => {
+  const header = response.headers.get('Retry-After')?.trim() ?? ''
+  const waitMs = /^\d+$/.test(header) ? Number(header) * 1000 : Number.NaN
 
-  return (Number.isFinite(seconds) && seconds >= 0 ? seconds : DEFAULT_RETRY_AFTER_SECONDS) * 1000
+  return waitMs <= MAXIMUM_RETRY_AFTER_MS ? waitMs : null
 }
 
-const requestWithRetry = async (url: string, signal?: AbortSignal): Promise<Response> => {
+/**
+ * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 503 up to three
+ * times. Each retry waits for `Retry-After` when it gives ten seconds or less, and otherwise backs off one,
+ * two then four seconds; every attempt still waits its turn in the rate queue. Throws when the last
+ * attempt is also a 503. `delay` is injectable for tests.
+ */
+export const requestWithRetry = async (
+  url: string,
+  signal?: AbortSignal,
+  { delay = sleep }: { delay?: (durationMs: number) => Promise<void> } = {},
+): Promise<Response> => {
+  for (const backoffMs of RETRY_BACKOFF_MS) {
+    const response = await fetchSearch(url, signal)
+    if (response.status !== 503) return response
+
+    await response.body?.cancel()
+    await delay(retryAfterMs(response) ?? backoffMs)
+  }
+
   const response = await fetchSearch(url, signal)
-  if (response.status !== 503) {
-    return response
-  }
+  if (response.status === 503) throw new Error(UNAVAILABLE_MESSAGE)
 
-  const waitMs = retryAfterMs(response)
-  if (waitMs > MAXIMUM_RETRY_AFTER_MS) {
-    throw new Error(UNAVAILABLE_MESSAGE)
-  }
-
-  await sleep(waitMs)
-
-  return fetchSearch(url, signal)
+  return response
 }
 
 const toPrimaryType = (value: string | null | undefined): MbReleaseGroup['primaryType'] =>
@@ -245,7 +255,7 @@ const isRecordingOf = (recording: MbRecording, artist: string, title: string): b
 /**
  * Searches MusicBrainz recordings by artist and title and returns the release groups of the
  * recordings that are by that artist and carry that title, comparing both after normalising.
- * The request shares the one-per-second rate queue and retries once on a short 503. A failure
+ * The request shares the one-per-second rate queue and retries a 503 as `requestWithRetry` does. A failure
  * rejects; a 404 gives an empty list, as does an empty artist or cleaned title, without a request.
  */
 export const searchReleaseGroupsByRecording = async (
