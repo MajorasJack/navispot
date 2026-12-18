@@ -77,6 +77,7 @@ interface Scenario {
   status?: LidarrCommandStatus | null
   queue?: LidarrQueueItem[]
   history?: LidarrHistoryEvent[]
+  monitorArtist?: Error
 }
 
 const buildSnapshot = (queue: LidarrQueueItem[], history: LidarrHistoryEvent[]): LidarrSnapshot => ({
@@ -84,23 +85,31 @@ const buildSnapshot = (queue: LidarrQueueItem[], history: LidarrHistoryEvent[]):
   historyByAlbum: new Map(history.length > 0 ? [[ALBUM_ID, history]] : []),
 })
 
-const buildClient = ({ album = buildAlbum(), status = 'completed' }: Scenario): LidarrClient =>
+const buildClient = ({ album = buildAlbum(), status = 'completed', monitorArtist }: Scenario): LidarrClient =>
   ({
     getAlbum: vi.fn(async (): Promise<LidarrAlbum> => {
       if (!('foreignAlbumId' in album)) throw album
       return album
     }),
     getCommandStatus: vi.fn(async (): Promise<LidarrCommandStatus | null> => status),
+    setArtistMonitored: vi.fn(async (): Promise<void> => {
+      if (monitorArtist !== undefined) throw monitorArtist
+    }),
   }) as unknown as LidarrClient
 
-const advance = (request: StoredRequest, scenario: Scenario = {}) =>
+const advanceWith = (client: LidarrClient, request: StoredRequest, scenario: Scenario = {}) =>
   advanceRequest(
-    buildClient(scenario),
+    client,
     request,
     buildSnapshot(scenario.queue ?? [], scenario.history ?? []),
     NOW,
     new AbortController().signal,
   )
+
+const advance = (request: StoredRequest, scenario: Scenario = {}) => advanceWith(buildClient(scenario), request, scenario)
+
+const unmonitoredArtistAlbum = (): LidarrAlbum =>
+  buildAlbum({ artist: { artistName: 'Daft Punk', foreignArtistId: 'mb-artist', monitored: false } })
 
 const downloading = (overrides: Partial<StoredRequest> = {}): StoredRequest =>
   buildRequest({ state: 'downloading', ...overrides })
@@ -393,8 +402,89 @@ describe('advanceRequest', () => {
         attempts: 1,
         lastSearchAt: SEARCHED_AT,
         nextCheckAt: at(STATUS_CHECK_MS),
-        lastError: 'Lidarr found no release to download',
+        lastError: null,
       })
+    })
+
+    it('ignores events older than an hour before it started importing', async () => {
+      await expect(
+        advance(importing({ lastSearchAt: at(-5 * HOUR_MS), stateChangedAt: at(-30 * 60_000) }), {
+          history: [event('albumImportIncomplete', -2 * HOUR_MS, 'Missing tracks 3 and 9')],
+        }),
+      ).resolves.toMatchObject({ state: 'importing' })
+    })
+
+    it('still sees events within an hour before it started importing', async () => {
+      await expect(
+        advance(importing({ lastSearchAt: at(-5 * HOUR_MS), stateChangedAt: at(-30 * 60_000) }), {
+          history: [event('albumImportIncomplete', -80 * 60_000, 'Missing tracks 3 and 9')],
+        }),
+      ).resolves.toMatchObject({ state: 'failed', lastError: 'Missing tracks 3 and 9' })
+    })
+  })
+
+  describe('rechecks', () => {
+    it('clears the last error while searching', async () => {
+      await expect(advance(buildRequest({ lastError: 'Lidarr: Lidarr could not be reached' }), { status: 'started' })).resolves.toMatchObject({
+        state: 'searching',
+        lastError: null,
+      })
+    })
+
+    it('clears the last error while downloading', async () => {
+      await expect(
+        advance(downloading({ lastError: 'Lidarr: Lidarr could not be reached' }), { queue: [queued('downloading')] }),
+      ).resolves.toMatchObject({ state: 'downloading', lastError: null })
+    })
+  })
+
+  describe('artist monitoring', () => {
+    it.each<[string, StoredRequest]>([
+      ['searching', buildRequest()],
+      ['downloading', downloading()],
+      ['importing', importing()],
+    ])('monitors an unmonitored artist again while %s', async (_state, request) => {
+      const client = buildClient({ album: unmonitoredArtistAlbum(), queue: [queued('downloading')] })
+
+      await advanceWith(client, request, { queue: [queued('downloading')] })
+
+      expect(vi.mocked(client.setArtistMonitored).mock.calls).toEqual([[9, expect.any(AbortSignal)]])
+    })
+
+    it('leaves a monitored artist alone', async () => {
+      const client = buildClient({
+        album: buildAlbum({ artist: { artistName: 'Daft Punk', foreignArtistId: 'mb-artist', monitored: true } }),
+      })
+
+      await advanceWith(client, buildRequest())
+
+      expect(client.setArtistMonitored).not.toHaveBeenCalled()
+    })
+
+    it('falls back to the album artist id when the request has none', async () => {
+      const client = buildClient({ album: buildAlbum({ artistId: 11, artist: { artistName: 'Daft Punk', foreignArtistId: 'mb-artist', monitored: false } }) })
+
+      await advanceWith(client, buildRequest({ lidarrArtistId: null }))
+
+      expect(vi.mocked(client.setArtistMonitored).mock.calls).toEqual([[11, expect.any(AbortSignal)]])
+    })
+
+    it('still decides when monitoring the artist fails with a non-transient error', async () => {
+      await expect(
+        advance(downloading(), {
+          album: unmonitoredArtistAlbum(),
+          queue: [queued('downloading')],
+          monitorArtist: new LidarrError('bad-response', 'Lidarr responded with status 500', 500),
+        }),
+      ).resolves.toMatchObject({ state: 'downloading' })
+    })
+
+    it('throws when monitoring the artist fails with a transient error', async () => {
+      const unreachable = new LidarrError('unreachable', 'Lidarr could not be reached')
+
+      await expect(
+        advance(downloading(), { album: unmonitoredArtistAlbum(), queue: [queued('downloading')], monitorArtist: unreachable }),
+      ).rejects.toBe(unreachable)
     })
   })
 

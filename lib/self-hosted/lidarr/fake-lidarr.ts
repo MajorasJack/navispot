@@ -28,6 +28,8 @@ export interface FakeLidarr {
   failDownload(albumId: number, message: string | null): void
   /** Gives the album a file for every track and records the import. */
   importAlbum(albumId: number): void
+  /** Turns off monitoring for the album's artist, as Lidarr's refresh after adding an artist can. */
+  unmonitorArtist(albumId: number): void
   /** Makes every call to the method throw the error until `recover` is called. */
   fail(method: keyof LidarrClient, error: Error): void
   recover(method: keyof LidarrClient): void
@@ -129,15 +131,18 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
         monitored: true,
         lastSearchTime: null,
         statistics: { trackFileCount: 0, trackCount: release.trackCount, percentOfTracks: 0 },
-        artist: { ...album.artist, id: artistId },
+        artist: { ...album.artist, id: artistId, monitored: true },
       }
       library.set(albumId, added)
 
       return structuredClone(added)
     },
 
-    setArtistMonitored: async (): Promise<void> => {
+    setArtistMonitored: async (artistId): Promise<void> => {
       record('setArtistMonitored')
+      library.forEach((album) => {
+        if (album.artist.id === artistId) album.artist.monitored = true
+      })
     },
 
     setAlbumMonitored: async (albumId): Promise<void> => {
@@ -204,6 +209,9 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
       const trackCount = album.statistics?.trackCount ?? 0
       album.statistics = { trackFileCount: trackCount, trackCount, percentOfTracks: 100 }
       addEvent(albumId, 'trackFileImported')
+    },
+    unmonitorArtist: (albumId): void => {
+      requireAlbum(albumId).artist.monitored = false
     },
     fail: (method, error): void => {
       failures.set(method, error)

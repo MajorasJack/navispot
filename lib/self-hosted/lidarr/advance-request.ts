@@ -1,5 +1,5 @@
 import 'server-only'
-import { toStoreTimestamp } from '@/lib/self-hosted/store/time'
+import { after, toStoreTimestamp } from '@/lib/self-hosted/store/time'
 import type { ReleaseRequestState } from '@/lib/self-hosted/sync/types'
 import type { LidarrClient, LidarrHistoryEvent, LidarrQueueItem } from './client'
 import type { RequestChanges, StoredRequest } from './request-store'
@@ -14,6 +14,7 @@ export const TRANSIENT_RETRY_MS = 300_000
 export const NO_GRAB_GRACE_MS = 120_000
 export const IMPORT_TIMEOUT_MS = 3_600_000
 export const SEARCH_UNVERIFIED_TIMEOUT_MS = 600_000
+export const HISTORY_LOOKBACK_MS = 3_600_000
 
 export interface LidarrSnapshot {
   queueByAlbum: Map<number, LidarrQueueItem>
@@ -31,8 +32,6 @@ const OUTCOME_EVENTS = new Set([
   'trackFileImported',
   'albumImportIncomplete',
 ])
-
-const after = (now: string, durationMs: number): string => toStoreTimestamp(new Date(Date.parse(now) + durationMs))
 
 const elapsedSince = (since: string | null, now: string): number =>
   since === null ? Number.POSITIVE_INFINITY : Date.parse(now) - Date.parse(since)
@@ -54,7 +53,7 @@ const recheck = (
   state: ReleaseRequestState,
   delayMs: number,
   now: string,
-): AdvancedChanges => ({ ...currentChanges(request), state, nextCheckAt: after(now, delayMs) })
+): AdvancedChanges => ({ ...currentChanges(request), state, nextCheckAt: after(now, delayMs), lastError: null })
 
 const inLibrary = (request: StoredRequest, now: string): AdvancedChanges => ({
   ...currentChanges(request),
@@ -109,13 +108,29 @@ export const startChanges = (request: StoredRequest, outcome: StartOutcome, now:
   }
 }
 
-const eventsSinceSearch = (request: StoredRequest, albumId: number, snapshot: LidarrSnapshot): LidarrHistoryEvent[] =>
-  (snapshot.historyByAlbum.get(albumId) ?? []).filter(
+/**
+ * Returns the earliest time whose Lidarr history can still change the decision for a request, or null
+ * when it was never searched: its last search, or for an importing request no earlier than an hour
+ * before it started importing. The move to importing already saw every older event and none of them
+ * can become the latest one, so leaving them out changes nothing. A downloading request keeps its
+ * last search: the grab that led to the download can be older and still decides what follows.
+ */
+export const historyWindowStart = (request: StoredRequest): string | null => {
+  if (request.lastSearchAt === null || request.state !== 'importing') return request.lastSearchAt
+
+  const lookbackStart = Date.parse(request.stateChangedAt) - HISTORY_LOOKBACK_MS
+
+  return lookbackStart > Date.parse(request.lastSearchAt) ? toStoreTimestamp(new Date(lookbackStart)) : request.lastSearchAt
+}
+
+const eventsSinceSearch = (request: StoredRequest, albumId: number, snapshot: LidarrSnapshot): LidarrHistoryEvent[] => {
+  const windowStart = historyWindowStart(request)
+
+  return (snapshot.historyByAlbum.get(albumId) ?? []).filter(
     ({ eventType, date }) =>
-      OUTCOME_EVENTS.has(eventType) &&
-      request.lastSearchAt !== null &&
-      Date.parse(date) >= Date.parse(request.lastSearchAt),
+      OUTCOME_EVENTS.has(eventType) && windowStart !== null && Date.parse(date) >= Date.parse(windowStart),
   )
+}
 
 const latestEvent = (events: LidarrHistoryEvent[]): LidarrHistoryEvent | undefined =>
   events.reduce<LidarrHistoryEvent | undefined>(
@@ -221,6 +236,22 @@ const advanceImport = (
     : recheck(request, 'importing', STATUS_CHECK_MS, now)
 }
 
+const remonitorArtist = async (
+  lidarr: LidarrClient,
+  request: StoredRequest,
+  album: LidarrAlbum,
+  signal: AbortSignal,
+): Promise<void> => {
+  const artistId = request.lidarrArtistId ?? album.artistId ?? album.artist.id
+  if (album.artist.monitored !== false || artistId === undefined) return
+
+  try {
+    await lidarr.setArtistMonitored(artistId, signal)
+  } catch (error) {
+    if (!(error instanceof LidarrError) || isTransientLidarrError(error)) throw error
+  }
+}
+
 const decide = async (
   lidarr: LidarrClient,
   request: StoredRequest,
@@ -230,6 +261,7 @@ const decide = async (
   signal: AbortSignal,
 ): Promise<RequestChanges> => {
   const album = await lidarr.getAlbum(albumId, signal)
+  await remonitorArtist(lidarr, request, album, signal)
 
   switch (request.state) {
     case 'searching':
@@ -244,10 +276,13 @@ const decide = async (
 /**
  * Decides the next step for a request Lidarr is searching for, downloading or importing, from the
  * album's files and search time, the search command's status and the tick's queue and history
- * snapshot (only events on or after the request's last search count). Queued and failed requests
- * are started by the request tick instead.
+ * snapshot (only events on or after `historyWindowStart` count). Queued and failed requests are
+ * started by the request tick instead.
  *
- * Every non-terminal result sets `nextCheckAt`. Lidarr errors that are not transient fail the
+ * When the album read shows its artist unmonitored, as Lidarr's refresh after adding an artist can
+ * leave it, the artist is monitored again; a failure of that call that is not transient is ignored.
+ *
+ * Every non-terminal result sets `nextCheckAt`, and a recheck clears `lastError`. Lidarr errors that are not transient fail the
  * attempt through `failedChanges`; messages are returned unredacted. This makes no database writes.
  *
  * @throws LidarrError when Lidarr is unreachable or rejects the API key, so the tick can postpone without counting an attempt

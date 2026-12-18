@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { NavidromeApiClient } from '@/lib/navidrome/client';
 import type { SelfHostedConfig } from './config';
+import { isAbortError } from './errors';
 import { createLidarrClient, type LidarrClient } from './lidarr/client';
 import { createRequestTick } from './lidarr/request-tick';
 import { createReconciler, RECONCILER_INTERVAL_MS, type Reconciler } from './reconciler';
@@ -31,9 +32,6 @@ const reportTickError =
   (config: SelfHostedRuntime['config']) =>
   (error: unknown): void =>
     console.error(`NaviSpot reconciler tick failed: ${redactSecrets(describeError(error), selfHostedSecrets(config))}`);
-
-const isAbortError = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 
 /**
  * Runs each tick in turn on the same signal. A failing tick is reported and the next one still

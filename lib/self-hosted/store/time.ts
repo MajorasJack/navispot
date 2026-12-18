@@ -8,3 +8,8 @@ export const toStoreTimestamp = (value: Date | string): string => new Date(value
  * Returns the current time in the store's timestamp format.
  */
 export const nowTimestamp = (): string => toStoreTimestamp(new Date());
+
+/**
+ * Returns the time `durationMs` milliseconds after `now`, in the store's timestamp format.
+ */
+export const after = (now: string, durationMs: number): string => toStoreTimestamp(new Date(Date.parse(now) + durationMs));

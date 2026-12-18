@@ -1,12 +1,14 @@
 import 'server-only'
 import type { DatabaseSync } from 'node:sqlite'
 import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
+import { isAbortError } from '@/lib/self-hosted/errors'
 import { redactSecrets } from '@/lib/self-hosted/redact'
-import { nowTimestamp, toStoreTimestamp } from '@/lib/self-hosted/store/time'
+import { after, nowTimestamp } from '@/lib/self-hosted/store/time'
 import {
   advanceRequest,
   failedChanges,
   hasImportFailed,
+  historyWindowStart,
   MAX_ACTIVE_SEARCHES,
   SEARCH_CHECK_MS,
   startChanges,
@@ -45,23 +47,24 @@ class PostponeRequests extends Error {
   }
 }
 
-const isAbortError = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
-
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
-
-const after = (now: string, durationMs: number): string => toStoreTimestamp(new Date(Date.parse(now) + durationMs))
 
 const FOLLOWED_STATES = new Set<StoredRequest['state']>(['searching', 'downloading', 'importing'])
 
-const earliestSearch = (requests: StoredRequest[]): string | null =>
-  requests.filter(({ state }) => FOLLOWED_STATES.has(state)).reduce<string | null>(
-    (earliest, { lastSearchAt }) =>
-      lastSearchAt !== null && (earliest === null || Date.parse(lastSearchAt) < Date.parse(earliest))
-        ? lastSearchAt
-        : earliest,
-    null,
-  )
+const EMPTY_SNAPSHOT: LidarrSnapshot = { queueByAlbum: new Map(), historyByAlbum: new Map() }
+
+const isFollowed = ({ state }: StoredRequest): boolean => FOLLOWED_STATES.has(state)
+
+const earliestWindowStart = (requests: StoredRequest[]): string | null =>
+  requests
+    .map(historyWindowStart)
+    .reduce<string | null>(
+      (earliest, windowStart) =>
+        windowStart !== null && (earliest === null || Date.parse(windowStart) < Date.parse(earliest))
+          ? windowStart
+          : earliest,
+      null,
+    )
 
 const indexQueue = (queue: LidarrQueueItem[]): Map<number, LidarrQueueItem> =>
   queue.reduce((byAlbum, item) => {
@@ -82,7 +85,10 @@ const readSnapshot = async (
   requests: StoredRequest[],
   signal: AbortSignal,
 ): Promise<LidarrSnapshot> => {
-  const since = earliestSearch(requests)
+  const followedRequests = requests.filter(isFollowed)
+  if (followedRequests.length === 0) return EMPTY_SNAPSHOT
+
+  const since = earliestWindowStart(followedRequests)
   const [queue, history] = await Promise.all([
     lidarr.getQueue(signal),
     since === null ? Promise.resolve([]) : lidarr.getHistorySince(since, signal),
@@ -93,12 +99,15 @@ const readSnapshot = async (
 
 /**
  * Creates the request tick, run after the playlist sync on every reconciler tick. It loads up to
- * twenty due requests and, with none due or no Lidarr configured, makes no Lidarr call. Otherwise
- * it reads Lidarr's queue once, and its history since the earliest last search of the due requests
- * it is following (searching, downloading or importing), then starts each queued or failed request while fewer
- * than `MAX_ACTIVE_SEARCHES` are searching or downloading, and advances every other one.
+ * twenty due requests and, with none due or no Lidarr configured, makes no Lidarr call. When any
+ * due request is being followed (searching, downloading or importing) it reads Lidarr's queue
+ * once, and its history from the earliest `historyWindowStart` among them. It then starts each
+ * queued or failed request while fewer than `MAX_ACTIVE_SEARCHES` are searching or downloading, and
+ * advances every other one.
  *
- * A request that gives up or is not found moves its `wanted` tracks to `unavailable`. When Lidarr
+ * Every change is written only while the request still has the state and attempts the tick read,
+ * so a request reset in the meantime is left for the next tick to decide again. A request that
+ * gives up or is not found moves its `wanted` tracks to `unavailable`. When Lidarr
  * is unreachable or rejects the key, the request and every one after it are postponed by
  * `TRANSIENT_RETRY_MS` without counting an attempt and the tick stops. Any other unexpected error
  * fails that request's attempt and the tick carries on. Stored errors are redacted.
@@ -116,8 +125,11 @@ export const createRequestTick =
 
     const apply = (request: StoredRequest, changes: Partial<RequestChanges>): void => {
       const lastError = changes.lastError ? redactSecrets(changes.lastError, secrets) : changes.lastError
-      updateRequest(database, request.id, { ...changes, lastError }, now)
-      if (changes.state !== undefined && TRACKS_LOST_STATES.has(changes.state)) {
+      const applied = updateRequest(database, request.id, { ...changes, lastError }, now, {
+        state: request.state,
+        attempts: request.attempts,
+      })
+      if (applied && changes.state !== undefined && TRACKS_LOST_STATES.has(changes.state)) {
         markRequestTracks(database, request.id, 'wanted', 'unavailable')
       }
     }

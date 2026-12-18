@@ -38,6 +38,7 @@ export interface LidarrArtist {
   artistName: string
   foreignArtistId: string
   metadataProfileId?: number
+  monitored?: boolean
 }
 
 export interface LidarrAlbum {

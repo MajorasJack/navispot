@@ -1,5 +1,6 @@
 import 'server-only';
 import { parseExportMetadata, type NavidromeApiClient } from '@/lib/navidrome/client';
+import { isAbortError } from '@/lib/self-hosted/errors';
 import type { NavidromePlaylist } from '@/types/navidrome';
 
 export type PlaylistWriterClient = Pick<
@@ -41,9 +42,6 @@ export class PlaylistWriteError extends Error {
     this.name = 'PlaylistWriteError';
   }
 }
-
-const isAbortError = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : 'Unknown Navidrome error';

@@ -171,6 +171,7 @@ describe('createRequestTick', () => {
     )
     const queueReader = createLidarrClient({ url: 'http://lidarr:8686', apiKey: API_KEY })
     const requestId = createRequest(releaseIds[0])
+    createRequest(releaseIds[1], { state: 'downloading', lastSearchAt: at(-60_000) })
 
     await runTick({ ...lidarr.client, getQueue: queueReader.getQueue })
 
@@ -270,7 +271,7 @@ describe('createRequestTick', () => {
   })
 
   it('redacts secrets in a postponed request error', async () => {
-    const requestId = createRequest(releaseIds[0])
+    const requestId = createRequest(releaseIds[0], { state: 'downloading', lastSearchAt: at(-60_000) })
     lidarr.fail('getQueue', new LidarrError('unreachable', `Lidarr at http://lidarr.test?apikey=${API_KEY} could not be reached`))
 
     await runTick()
@@ -299,10 +300,83 @@ describe('createRequestTick', () => {
   })
 
   it('rethrows an abort and leaves the requests unchanged', async () => {
-    const requestId = createRequest(releaseIds[0])
+    const queuedId = createRequest(releaseIds[0])
+    const downloadingId = createRequest(releaseIds[1], { state: 'downloading', lastSearchAt: at(-60_000) })
     lidarr.fail('getQueue', new DOMException('The Lidarr request was aborted', 'AbortError'))
 
     await expect(runTick()).rejects.toMatchObject({ name: 'AbortError' })
-    expect(readRequest(requestId)).toMatchObject({ state: 'queued', next_check_at: SAVED_AT, last_error: null })
+    expect([readRequest(queuedId), readRequest(downloadingId)]).toEqual([
+      expect.objectContaining({ state: 'queued', next_check_at: SAVED_AT, last_error: null }),
+      expect.objectContaining({ state: 'downloading', next_check_at: SAVED_AT, last_error: null }),
+    ])
+  })
+
+  it('reads neither the queue nor the history when no due request is being followed', async () => {
+    createRequest(releaseIds[0])
+    createRequest(releaseIds[1], { state: 'failed', attempts: 1, lastSearchAt: at(-2 * 3_600_000) })
+
+    await runTick()
+
+    expect(lidarr.calls.filter((call) => call === 'getQueue' || call === 'getHistorySince')).toEqual([])
+  })
+
+  it('reads the history of an importing request from an hour before it started importing', async () => {
+    const getHistorySince = vi.spyOn(lidarr.client, 'getHistorySince')
+    createRequest(releaseIds[0], { state: 'importing', lastSearchAt: at(-5 * 3_600_000) })
+
+    await runTick()
+
+    expect(getHistorySince).toHaveBeenCalledWith(at(-4 * 3_600_000), expect.any(AbortSignal))
+  })
+
+  it('monitors an unmonitored artist once for a searching request', async () => {
+    const albumId = await addToLibrary(releaseIds[0])
+    lidarr.unmonitorArtist(albumId)
+    createRequest(releaseIds[0], { state: 'searching', lidarrAlbumId: albumId, lidarrCommandId: 1, lastSearchAt: at(-60_000) })
+
+    await runTick()
+
+    expect(lidarr.calls.filter((call) => call === 'setArtistMonitored')).toHaveLength(1)
+  })
+
+  const withHookOnLookup = (hook: () => void, failure?: Error): FakeLidarr['client'] => ({
+    ...lidarr.client,
+    lookupAlbums: async (term, signal) => {
+      hook()
+      if (failure !== undefined) throw failure
+      return lidarr.client.lookupAlbums(term, signal)
+    },
+  })
+
+  const requestFromAnotherPlaylist = (foreignAlbumId: string, spotifyPlaylistId: string): void => {
+    createRequests(
+      database,
+      spotifyPlaylistId,
+      [{ position: 0, foreignAlbumId, albumTitle: randomText('title'), artistName: randomText('artist'), mode: 'full-release' }],
+      NOW,
+    )
+  }
+
+  it('does not overwrite a request reset by a new request while the tick was deciding', async () => {
+    const otherPlaylistId = savePlaylist()
+    const requestId = createRequest(releaseIds[0], { state: 'failed', attempts: 1, lastSearchAt: at(-2 * 3_600_000) })
+
+    await runTick(withHookOnLookup(() => requestFromAnotherPlaylist(releaseIds[0], otherPlaylistId)))
+
+    expect(readRequest(requestId)).toMatchObject({ state: 'queued', attempts: 0 })
+  })
+
+  it('does not mark tracks linked after the read unavailable when the request gives up', async () => {
+    const otherPlaylistId = savePlaylist()
+    createRequest(releaseIds[0], { state: 'failed', attempts: 4, lastSearchAt: at(-72 * 3_600_000) })
+
+    await runTick(
+      withHookOnLookup(
+        () => requestFromAnotherPlaylist(releaseIds[0], otherPlaylistId),
+        new LidarrError('bad-response', 'Lidarr responded with status 500', 500),
+      ),
+    )
+
+    expect(readTrackStates([otherPlaylistId])).toEqual(['wanted'])
   })
 })

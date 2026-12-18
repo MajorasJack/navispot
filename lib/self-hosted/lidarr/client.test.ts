@@ -214,8 +214,21 @@ describe('createLidarrClient', () => {
     ])
   })
 
-  it('reports a history record with an album but no event type as bad-response', async () => {
-    stubFetch(jsonResponse([{ albumId: 5, date: '2026-12-18T02:00:00Z' }]))
+  it('skips a history record with an album but no event type', async () => {
+    stubFetch(
+      jsonResponse([
+        { albumId: 5, date: '2026-12-18T02:00:00Z' },
+        { albumId: 6, eventType: 'grabbed', date: '2026-12-18T03:00:00Z' },
+      ]),
+    )
+
+    await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).resolves.toEqual([
+      { albumId: 6, eventType: 'grabbed', date: '2026-12-18T03:00:00.000Z', message: null },
+    ])
+  })
+
+  it('reports a history body that is not a list of records as bad-response', async () => {
+    stubFetch(jsonResponse({ records: [] }))
 
     await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).rejects.toMatchObject({
       kind: 'bad-response',
@@ -339,12 +352,18 @@ describe('createLidarrClient', () => {
     await expect(createLidarrClient(config).getQueue()).rejects.toMatchObject({ kind: 'bad-response' })
   })
 
-  it('reports an invalid history date as bad-response', async () => {
-    stubFetch(jsonResponse([{ albumId: 1, eventType: 'grabbed', date: 'not a date' }]))
+  it('skips a history record with an invalid date', async () => {
+    stubFetch(
+      jsonResponse([
+        { albumId: 1, eventType: 'grabbed', date: 'not a date' },
+        { albumId: 2, eventType: 'downloadFailed', date: 7 },
+        { albumId: 3, eventType: 'grabbed', date: '2026-12-18T04:00:00Z' },
+      ]),
+    )
 
-    await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).rejects.toMatchObject({
-      kind: 'bad-response',
-    })
+    await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).resolves.toEqual([
+      { albumId: 3, eventType: 'grabbed', date: '2026-12-18T04:00:00.000Z', message: null },
+    ])
   })
 
   it('reports a search command without a numeric id as bad-response', async () => {

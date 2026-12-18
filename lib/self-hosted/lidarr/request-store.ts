@@ -41,6 +41,11 @@ export interface RequestChanges {
   lastError: string | null
 }
 
+export interface ExpectedRequest {
+  state: ReleaseRequestState
+  attempts: number
+}
+
 export interface CreatedRequests {
   requestIds: number[]
   linkedTracks: number
@@ -82,7 +87,7 @@ type SummaryRow = Pick<
 const REQUEST_COLUMNS =
   'id, foreign_album_id, album_title, artist_name, mode, state, lidarr_album_id, lidarr_artist_id, lidarr_command_id, search_baseline, attempts, last_search_at, next_check_at, last_error, state_changed_at, created_at'
 
-const RESETTABLE_STATES: readonly ReleaseRequestState[] = ['gave-up', 'failed', 'not-found']
+const RESETTABLE_STATES: readonly ReleaseRequestState[] = ['gave-up', 'failed', 'not-found', 'in-library']
 
 const RETRYABLE_STATES: readonly ReleaseRequestState[] = ['failed', 'gave-up']
 
@@ -190,7 +195,8 @@ const findOrCreateRequest = (database: DatabaseSync, item: RequestItem, createdA
  * track is eligible only when it exists, was matched at least once and is currently `not-found` or
  * `unavailable`. A release is requested only when at least one of its items is eligible: a new request
  * starts `queued` and due at `now`; an existing request that failed, gave up or was not found is reset to
- * `queued`, while one in any other state is left alone. Eligible tracks are linked and set to `wanted`.
+ * `queued`, as is one already in the library (starting it again finds the files cheaply), while one in any
+ * other state is left alone. Eligible tracks are linked and set to `wanted`.
  * Returns the distinct ids of the requests that linked a track, and how many tracks were linked.
  */
 export const createRequests = (
@@ -279,7 +285,12 @@ export const countActiveSearches = (database: DatabaseSync): number =>
   ).total
 
 /**
- * Applies `changes` to a request. Its state change time becomes `now` only when the state changes.
+ * Applies `changes` to a request and tells whether the row changed. Its state change time becomes
+ * `now` only when the state changes.
+ *
+ * With `expected`, the changes apply only while the row still has that state and number of
+ * attempts, so a decision made from an older read cannot overwrite a request that was reset since;
+ * nothing changes and false is returned otherwise.
  *
  * `lastError` is stored as given: callers redact it with `redactSecrets` first.
  */
@@ -288,11 +299,12 @@ export const updateRequest = (
   id: number,
   changes: Partial<RequestChanges>,
   now: string,
-): void => {
+  expected?: ExpectedRequest,
+): boolean => {
   const changedKeys = (Object.keys(changes) as (keyof RequestChanges)[]).filter(
     (key) => changes[key] !== undefined,
   )
-  if (changedKeys.length === 0) return
+  if (changedKeys.length === 0) return false
 
   const stateChangedAssignment = 'state_changed_at = CASE WHEN state IS :state THEN state_changed_at ELSE :now END'
   const assignments = [
@@ -302,12 +314,22 @@ export const updateRequest = (
   const parameters = Object.fromEntries(
     changedKeys.map((key) => [key, toChangeValue(key, changes[key] as RequestChanges[typeof key])]),
   )
+  const expectedGuard = expected === undefined ? '' : ' AND state = :expectedState AND attempts = :expectedAttempts'
+  const expectedParameters: Record<string, SQLInputValue> =
+    expected === undefined ? {} : { expectedState: expected.state, expectedAttempts: expected.attempts }
 
-  runInTransaction(database, () => {
-    database
-      .prepare(`UPDATE release_requests SET ${assignments.join(', ')} WHERE id = :id`)
-      .run({ ...parameters, ...(changes.state === undefined ? {} : { now: toStoreTimestamp(now) }), id })
-  })
+  return runInTransaction(database, () =>
+    Number(
+      database
+        .prepare(`UPDATE release_requests SET ${assignments.join(', ')} WHERE id = :id${expectedGuard}`)
+        .run({
+          ...parameters,
+          ...expectedParameters,
+          ...(changes.state === undefined ? {} : { now: toStoreTimestamp(now) }),
+          id,
+        }).changes,
+    ) > 0,
+  )
 }
 
 /**

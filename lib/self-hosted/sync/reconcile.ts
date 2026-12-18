@@ -1,6 +1,7 @@
 import 'server-only';
 import type { DatabaseSync } from 'node:sqlite';
 import type { NavidromeApiClient } from '@/lib/navidrome/client';
+import { isAbortError } from '../errors';
 import { redactSecrets } from '../redact';
 import { nowTimestamp } from '../store/time';
 import { withPlaylistLock } from './playlist-lock';
@@ -43,9 +44,6 @@ const SONG_CHECK_FAILED_MESSAGE = 'Could not check which matched songs are still
 const REMATCHED_STATES: readonly TrackState[] = ['not-found', 'wanted'];
 
 const NEVER_MATCHED_STATES: readonly TrackState[] = ['skipped', 'unavailable'];
-
-const isAbortError = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

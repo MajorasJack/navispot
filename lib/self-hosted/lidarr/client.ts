@@ -53,8 +53,8 @@ interface RawQueueRecord {
 
 interface RawHistoryRecord {
   albumId: unknown
-  eventType: string
-  date: string
+  eventType?: unknown
+  date?: unknown
   data?: { message?: string }
 }
 
@@ -136,12 +136,14 @@ const requireAlbum = (value: unknown): LidarrAlbum => {
   return value as unknown as LidarrAlbum
 }
 
-const toValidTimestamp = (value: unknown): string => {
-  try {
-    return toStoreTimestamp(requireString(value))
-  } catch {
-    throw badResponse('Lidarr returned an invalid date')
-  }
+const toTimestampOrNull = (value: unknown): string | null =>
+  typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? toStoreTimestamp(value) : null
+
+const toHistoryEvent = (record: RawHistoryRecord): LidarrHistoryEvent[] => {
+  const date = toTimestampOrNull(record.date)
+  if (!hasAlbum(record) || typeof record.eventType !== 'string' || date === null) return []
+
+  return [{ albumId: record.albumId, eventType: record.eventType, date, message: record.data?.message ?? null }]
 }
 
 const isTransientLookupFailure = (error: unknown): boolean =>
@@ -157,7 +159,7 @@ const sleep = (durationMs: number): Promise<void> =>
  * from the caller's signal, which is rethrown as an `AbortError`. Album lookups
  * retry once on a transient 502 or 504. Unexpected response shapes are `bad-response`. Queue
  * and history records without a numeric album id, such as downloads Lidarr could not match to
- * an album, are skipped.
+ * an album, are skipped, as are history records without a string event type or a valid date.
  */
 export const createLidarrClient = (
   config: { url: string; apiKey: string },
@@ -295,12 +297,7 @@ export const createLidarrClient = (
         await getJson<unknown>(`/history/since?date=${encodeURIComponent(since)}`, signal),
       ) as unknown as RawHistoryRecord[]
 
-      return records.filter(hasAlbum).map((record) => ({
-        albumId: record.albumId,
-        eventType: requireString(record.eventType),
-        date: toValidTimestamp(record.date),
-        message: record.data?.message ?? null,
-      }))
+      return records.flatMap(toHistoryEvent)
     },
 
     getAddOptions: async (signal): Promise<LidarrAddOptions> => {

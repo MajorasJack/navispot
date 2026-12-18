@@ -196,6 +196,23 @@ describe('request store', () => {
       })
     })
 
+    it('resets a reused request that is in the library', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['not-found'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+      setRequestState(requestId, 'in-library', 1)
+
+      createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], LATER)
+
+      expect(readRequest(requestId)).toMatchObject({
+        state: 'queued',
+        attempts: 0,
+        next_check_at: LATER,
+        state_changed_at: LATER,
+      })
+    })
+
     it('leaves a reused request that is downloading unchanged', () => {
       const firstPlaylistId = savePlaylist(['not-found'])
       const secondPlaylistId = savePlaylist(['not-found'])
@@ -382,6 +399,54 @@ describe('request store', () => {
         last_error: 'Lidarr is down',
         state_changed_at: NOW,
       })
+    })
+    it('applies the changes when the row still has the expected state and attempts', () => {
+      const requestId = createSingleRequest()
+
+      const applied = updateRequest(
+        database,
+        requestId,
+        { state: 'searching', attempts: 1 },
+        LATER,
+        { state: 'queued', attempts: 0 },
+      )
+
+      expect({ applied, request: readRequest(requestId) }).toMatchObject({
+        applied: true,
+        request: { state: 'searching', attempts: 1 },
+      })
+    })
+
+    it('changes nothing when the row no longer has the expected state', () => {
+      const requestId = createSingleRequest()
+      setRequestState(requestId, 'failed', 1)
+      const before = readRequest(requestId)
+
+      const applied = updateRequest(
+        database,
+        requestId,
+        { state: 'gave-up', attempts: 2 },
+        LATER,
+        { state: 'searching', attempts: 1 },
+      )
+
+      expect({ applied, request: readRequest(requestId) }).toEqual({ applied: false, request: before })
+    })
+
+    it('changes nothing when the row no longer has the expected attempts', () => {
+      const requestId = createSingleRequest()
+      setRequestState(requestId, 'failed', 0)
+      const before = readRequest(requestId)
+
+      const applied = updateRequest(
+        database,
+        requestId,
+        { nextCheckAt: LATER },
+        LATER,
+        { state: 'failed', attempts: 3 },
+      )
+
+      expect({ applied, request: readRequest(requestId) }).toEqual({ applied: false, request: before })
     })
   })
 
