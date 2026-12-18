@@ -20,6 +20,7 @@ export type SelfHostedConfig =
       lidarr: LidarrConnection | null;
       accessCode: string;
       dataDir: string;
+      trustProxy: boolean;
     };
 
 export const MIN_ACCESS_CODE_LENGTH = 12;
@@ -46,6 +47,7 @@ const isHttpUrl = (value: string): boolean => {
  * NAVISPOT_ACCESS_CODE are all valid. A partial or invalid setup returns a
  * plain-English `problem`; no Navidrome variables at all returns no problem.
  * Lidarr is optional and enabled only when both of its variables are set.
+ * `trustProxy` is true only when NAVISPOT_TRUSTED_PROXY is `true`, ignoring case.
  */
 export const readSelfHostedConfig = (
   env: Record<string, string | undefined>,
@@ -107,5 +109,6 @@ export const readSelfHostedConfig = (
         : null,
     accessCode,
     dataDir: dataDirectory !== '' ? dataDirectory : path.join(cwd, 'data'),
+    trustProxy: readValue(env, 'NAVISPOT_TRUSTED_PROXY').toLowerCase() === 'true',
   };
 };

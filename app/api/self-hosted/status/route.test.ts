@@ -28,6 +28,7 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
     lidarr: { url: 'http://lidarr.test', apiKey: randomText('api-key') },
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
+    trustProxy: false,
   },
   database: null,
   storeError: null,

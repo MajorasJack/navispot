@@ -45,7 +45,7 @@ export const GET = async (request: Request): Promise<Response> => {
 
   if (!selfHostedRuntime) return Response.json(disabledStatus());
 
-  if (verifyAccessCode(request, selfHostedRuntime.config.accessCode) !== 'valid') {
+  if (verifyAccessCode(request, selfHostedRuntime.config) !== 'valid') {
     return Response.json({ enabled: true } satisfies SelfHostedStatus);
   }
 

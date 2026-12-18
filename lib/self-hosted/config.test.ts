@@ -53,6 +53,7 @@ describe('readSelfHostedConfig', () => {
       lidarr: null,
       accessCode: 'a-long-access-code',
       dataDir: path.join('/app', 'data'),
+      trustProxy: false,
     });
   });
 
@@ -72,6 +73,24 @@ describe('readSelfHostedConfig', () => {
     expect(overridden.enabled && overridden.dataDir).toBe('/var/lib/navispot');
   });
 
+  it('trusts the proxy only when NAVISPOT_TRUSTED_PROXY is true, ignoring case and whitespace', () => {
+    const trustedValues = ['true', ' TRUE ', 'True'];
+    const untrustedValues = [undefined, '', 'false', '1', 'yes', 'truee'];
+
+    expect(
+      trustedValues.map((value) => {
+        const config = readSelfHostedConfig({ ...validEnv, NAVISPOT_TRUSTED_PROXY: value });
+        return config.enabled && config.trustProxy;
+      }),
+    ).toEqual([true, true, true]);
+    expect(
+      untrustedValues.map((value) => {
+        const config = readSelfHostedConfig({ ...validEnv, NAVISPOT_TRUSTED_PROXY: value });
+        return config.enabled && config.trustProxy;
+      }),
+    ).toEqual(untrustedValues.map(() => false));
+  });
+
   it('trims surrounding whitespace from every value', () => {
     const config = readSelfHostedConfig({
       NAVIDROME_URL: '  http://navidrome:4533  ',
@@ -89,6 +108,7 @@ describe('readSelfHostedConfig', () => {
       lidarr: { url: 'http://lidarr:8686', apiKey: 'key' },
       accessCode: 'a-long-access-code',
       dataDir: '/var/lib/navispot',
+      trustProxy: false,
     });
   });
 });

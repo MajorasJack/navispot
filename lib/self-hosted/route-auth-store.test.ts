@@ -37,6 +37,7 @@ describe('authoriseSelfHostedRequest with an unavailable store', () => {
       lidarr: null,
       accessCode,
       dataDir: path.join(regularFile, password),
+      trustProxy: false,
     });
 
     const result = await authoriseSelfHostedRequest(

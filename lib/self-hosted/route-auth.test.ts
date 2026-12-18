@@ -23,6 +23,7 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
     lidarr: null,
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
+    trustProxy: true,
   },
   database: fakeDatabase,
   storeError: null,
@@ -145,6 +146,44 @@ describe('authoriseSelfHostedRequest', () => {
     );
 
     expect(response.status).toBe(429);
+  });
+
+  it('shares one lockout across forwarded addresses when the proxy is not trusted', async () => {
+    const trustedRuntime = buildRuntime();
+    const runtime = buildRuntime({ config: { ...trustedRuntime.config, trustProxy: false } });
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    await failRepeatedly(randomText('client'), 10);
+
+    const response = asResponse(
+      await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, randomText('client'))),
+    );
+
+    expect(response.status).toBe(429);
+  });
+
+  it('keys clients by X-Real-IP when a trusted proxy sends no X-Forwarded-For', async () => {
+    const runtime = buildRuntime();
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    const realIp = randomText('real-ip');
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await authoriseSelfHostedRequest(
+        new Request('http://localhost/api/self-hosted/sync', {
+          headers: { [ACCESS_CODE_HEADER]: randomText('wrong-code'), 'x-real-ip': realIp },
+        }),
+      );
+    }
+
+    const response = asResponse(
+      await authoriseSelfHostedRequest(
+        new Request('http://localhost/api/self-hosted/sync', {
+          headers: { [ACCESS_CODE_HEADER]: runtime.config.accessCode, 'x-real-ip': realIp },
+        }),
+      ),
+    );
+    const otherClient = await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, randomText('client')));
+
+    expect(response.status).toBe(429);
+    expect(otherClient).toEqual({ runtime, database: fakeDatabase });
   });
 
   it('keeps refusing a right code after lockout until the window passes', async () => {

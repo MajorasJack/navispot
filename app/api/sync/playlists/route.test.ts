@@ -56,6 +56,7 @@ const authorise = (): void => {
       lidarr: { url: 'http://lidarr.test', apiKey: secrets.apiKey },
       accessCode: secrets.accessCode,
       dataDir: '/tmp/navispot-data',
+      trustProxy: false,
     },
     database,
     storeError: null,

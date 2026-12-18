@@ -32,6 +32,7 @@ const enabledConfig = (dataDir: string): SelfHostedConfig => ({
   lidarr: null,
   accessCode: `code-${Math.random().toString(36).slice(2)}-access`,
   dataDir,
+  trustProxy: false,
 });
 
 describe('startSelfHostedRuntime', () => {

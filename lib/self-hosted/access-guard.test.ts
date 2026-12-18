@@ -11,6 +11,7 @@ const enabledConfig: SelfHostedConfig = {
   lidarr: null,
   accessCode,
   dataDir: '/tmp/data',
+  trustProxy: false,
 };
 
 const requestWith = (code?: string): Request =>

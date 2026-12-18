@@ -159,6 +159,7 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 # NAVISPOT_DATA_DIR=./data   # optional, defaults to ./data
 # LIDARR_URL=http://lidarr:8686   # optional, needs both Lidarr variables
 # LIDARR_API_KEY=
+# NAVISPOT_TRUSTED_PROXY=true   # set when NaviSpot sits behind a reverse proxy
 ```
 
 - Self-hosted mode needs Node.js 24 (its store uses the built-in `node:sqlite`). The Docker image and CI already use Node.js 24; hosted mode runs on any supported Node.js version.
@@ -167,6 +168,7 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 - In Docker the store (`navispot.db`) lives in the `navispot-data` volume, mounted at `/app/data`; keep the volume to retain state across restarts. Under `next dev` or `next start` it lives in `./data`.
 - `NAVISPOT_DATA_DIR` changes the location; in Docker it must stay inside the mounted `/app/data`.
 - Enter the access code in **Settings → Self-hosted** to see the connection checks.
+- Behind a reverse proxy (Traefik, nginx, Caddy, Cloudflare Tunnel), set `NAVISPOT_TRUSTED_PROXY=true` so wrong access codes are counted per visitor. Without it, wrong codes from everyone count together, and 10 wrong codes in 15 minutes pause access-code checks for everyone for 15 minutes. Only set it when a proxy really sits in front of NaviSpot, because it trusts the visitor address the proxy passes on.
 - When the variables are only partly set or invalid, the mode stays off, the server logs a warning naming the variable at fault, and the same message is returned by `/api/self-hosted/status`.
 
 #### Exporting playlists on the server

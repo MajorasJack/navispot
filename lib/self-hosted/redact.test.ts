@@ -46,6 +46,7 @@ describe('selfHostedSecrets', () => {
     lidarr: lidarrApiKey === null ? null : { url: 'http://lidarr.test', apiKey: lidarrApiKey },
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
+    trustProxy: false,
   });
 
   it('returns the Navidrome password, the Lidarr API key and the access code', () => {

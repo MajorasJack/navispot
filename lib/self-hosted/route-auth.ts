@@ -7,6 +7,7 @@ import {
   createAttemptLimiter,
   type AttemptLimiter,
 } from './attempt-limiter';
+import type { SelfHostedConfig } from './config';
 import type { SelfHostedRuntime } from './runtime';
 
 export interface AuthorisedSelfHosted {
@@ -15,6 +16,8 @@ export interface AuthorisedSelfHosted {
 }
 
 export type AccessCodeVerdict = 'valid' | 'invalid' | 'locked';
+
+export type AccessCodeSettings = Pick<Extract<SelfHostedConfig, { enabled: true }>, 'accessCode' | 'trustProxy'>;
 
 const LIMITER_KEY: unique symbol = Symbol.for('navispot.accessCodeLimiter') as never;
 
@@ -28,20 +31,25 @@ const accessCodeLimiter = (): AttemptLimiter =>
     windowMs: ACCESS_CODE_WINDOW_MS,
   }));
 
+const DIRECT_CLIENT_KEY = 'direct';
+
 /**
- * Returns the limiter key for the request's client: the last non-empty `X-Forwarded-For` entry, else
- * `X-Real-IP`, else `local`. Earlier entries are supplied by the client and cannot be trusted. Behind an
- * appending reverse proxy (or Next itself, which appends the socket address), the last entry is the client
- * address that proxy saw.
+ * Returns the limiter key for the request's client.
+ *
+ * Without a trusted proxy every request shares the key `direct`: Next only sets `X-Forwarded-For` when the
+ * header is absent and never appends the socket address, so the header is whatever the client sent. With a
+ * trusted proxy the key is the last non-empty `X-Forwarded-For` entry (the address the proxy appended), else
+ * `X-Real-IP`, else `direct`. Earlier entries are supplied by the client and are never used.
  */
-const clientKey = (request: Request): string =>
-  request.headers
-    .get('x-forwarded-for')
-    ?.split(',')
-    .map((entry) => entry.trim())
-    .findLast((entry) => entry !== '') ||
-  request.headers.get('x-real-ip')?.trim() ||
-  'local';
+const clientKey = (request: Request, trustProxy: boolean): string =>
+  (trustProxy &&
+    (request.headers
+      .get('x-forwarded-for')
+      ?.split(',')
+      .map((entry) => entry.trim())
+      .findLast((entry) => entry !== '') ||
+      request.headers.get('x-real-ip')?.trim())) ||
+  DIRECT_CLIENT_KEY;
 
 /**
  * Checks the request's access code against the configured code, limiting failed attempts per client.
@@ -49,11 +57,14 @@ const clientKey = (request: Request): string =>
  * Returns `locked` while the client has too many recent failures, without checking the code. Otherwise a
  * missing code returns `invalid`, a wrong code counts as a failure and returns `invalid`, and a right code
  * clears the client's failures and returns `valid`. A missing code is not counted, so pages that ask before
- * the user has entered a code do not lock the client out.
+ * the user has entered a code do not lock the client out. Clients are told apart only behind a trusted proxy.
  */
-export const verifyAccessCode = (request: Request, accessCode: string): AccessCodeVerdict => {
+export const verifyAccessCode = (
+  request: Request,
+  { accessCode, trustProxy }: AccessCodeSettings,
+): AccessCodeVerdict => {
   const limiter = accessCodeLimiter();
-  const key = clientKey(request);
+  const key = clientKey(request, trustProxy);
 
   if (limiter.isLocked(key)) return 'locked';
   if (!request.headers.has(ACCESS_CODE_HEADER)) return 'invalid';
@@ -67,13 +78,13 @@ export const verifyAccessCode = (request: Request, accessCode: string): AccessCo
   return 'valid';
 };
 
-const tooManyAttempts = (request: Request): Response =>
+const tooManyAttempts = (request: Request, trustProxy: boolean): Response =>
   Response.json(
     { error: 'Too many attempts; try again later' },
     {
       status: 429,
       headers: {
-        'Retry-After': String(Math.max(1, Math.ceil(accessCodeLimiter().millisecondsUntilUnlock(clientKey(request)) / 1000))),
+        'Retry-After': String(Math.max(1, Math.ceil(accessCodeLimiter().millisecondsUntilUnlock(clientKey(request, trustProxy)) / 1000))),
       },
     },
   );
@@ -92,8 +103,8 @@ export const authoriseSelfHostedRequest = async (request: Request): Promise<Auth
 
   if (!runtime) return Response.json({ error: 'Not found' }, { status: 404 });
 
-  const verdict = verifyAccessCode(request, runtime.config.accessCode);
-  if (verdict === 'locked') return tooManyAttempts(request);
+  const verdict = verifyAccessCode(request, runtime.config);
+  if (verdict === 'locked') return tooManyAttempts(request, runtime.config.trustProxy);
   if (verdict === 'invalid') return Response.json({ error: 'Access code required' }, { status: 401 });
 
   return runtime.database
