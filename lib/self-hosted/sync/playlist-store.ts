@@ -67,7 +67,9 @@ interface CountRow {
   total: number;
 }
 
-type CarriedMatch = Pick<TrackRow, 'state' | 'navidrome_song_id' | 'last_matched_at'>;
+type CarriedMatch = Pick<TrackRow, 'state' | 'navidrome_song_id' | 'last_matched_at'> & {
+  release_request_id: number | null;
+};
 
 const PLAYLIST_COLUMNS =
   'spotify_playlist_id, name, navidrome_playlist_id, is_public, snapshot_at, last_reconciled_at, last_attempted_at, spotify_snapshot_id, last_error';
@@ -79,6 +81,10 @@ const COUNT_SELECT = `
   FROM playlist_tracks`;
 
 const CARRIED_STATES: readonly TrackState[] = ['matched', 'skipped'];
+
+const CARRIED_REQUESTED_STATES: readonly TrackState[] = ['wanted', 'unavailable'];
+
+const placeholders = (values: readonly unknown[]): string => values.map(() => '?').join(', ');
 
 const emptyCounts = (): SyncedPlaylistSummary['counts'] => ({
   pending: 0,
@@ -130,11 +136,15 @@ const readPlaylistRow = (database: DatabaseSync, spotifyPlaylistId: string): Pla
 const readCarriedMatches = (database: DatabaseSync, spotifyPlaylistId: string): Map<string, CarriedMatch[]> => {
   const rows = database
     .prepare(
-      `SELECT track_key, state, navidrome_song_id, last_matched_at FROM playlist_tracks
-       WHERE spotify_playlist_id = ? AND last_matched_at IS NOT NULL AND state IN (${CARRIED_STATES.map(() => '?').join(', ')})
+      `SELECT track_key, state, navidrome_song_id, last_matched_at, release_request_id FROM playlist_tracks
+       WHERE spotify_playlist_id = ?
+         AND (
+           (last_matched_at IS NOT NULL AND state IN (${placeholders(CARRIED_STATES)}))
+           OR (release_request_id IS NOT NULL AND state IN (${placeholders(CARRIED_REQUESTED_STATES)}))
+         )
        ORDER BY position`
     )
-    .all(spotifyPlaylistId, ...CARRIED_STATES) as (CarriedMatch & { track_key: string })[];
+    .all(spotifyPlaylistId, ...CARRIED_STATES, ...CARRIED_REQUESTED_STATES) as (CarriedMatch & { track_key: string })[];
 
   return rows.reduce((matchesByKey, { track_key, ...match }) => {
     matchesByKey.set(track_key, [...(matchesByKey.get(track_key) ?? []), match]);
@@ -147,9 +157,10 @@ const readCarriedMatches = (database: DatabaseSync, spotifyPlaylistId: string): 
  *
  * The playlist keeps its Navidrome playlist id and last reconcile time; its snapshot time becomes
  * `savedAt` and its last error is cleared. New tracks are pending with the state `not-found`, except
- * that each `matched` or `skipped` row of the earlier snapshot carries its state, Navidrome song id
- * and match time over to a new row with the same track key. Repeated track keys are paired in order
- * of occurrence, so the first earlier occurrence carries to the first new one.
+ * that each `matched` or `skipped` row of the earlier snapshot, and each `wanted` or `unavailable` row
+ * linked to a release request, carries its state, Navidrome song id, release request and match time
+ * over to a new row with the same track key. Repeated track keys are paired in order of occurrence,
+ * so the first earlier occurrence carries to the first new one.
  */
 export const saveSnapshot = (database: DatabaseSync, snapshot: PlaylistSnapshot, savedAt: string): void => {
   const snapshotAt = toStoreTimestamp(savedAt);
@@ -181,10 +192,10 @@ export const saveSnapshot = (database: DatabaseSync, snapshot: PlaylistSnapshot,
     const insertTrack = database.prepare(
       `INSERT INTO playlist_tracks (
          spotify_playlist_id, position, spotify_track_id, track_key, isrc, title, artist, artists_json,
-         album, duration_ms, state, navidrome_song_id, last_matched_at
+         album, duration_ms, state, navidrome_song_id, release_request_id, last_matched_at
        ) VALUES (
          :spotifyPlaylistId, :position, :spotifyTrackId, :trackKey, :isrc, :title, :artist, :artistsJson,
-         :album, :durationMs, :state, :navidromeSongId, :lastMatchedAt
+         :album, :durationMs, :state, :navidromeSongId, :releaseRequestId, :lastMatchedAt
        )`
     );
 
@@ -203,6 +214,7 @@ export const saveSnapshot = (database: DatabaseSync, snapshot: PlaylistSnapshot,
         durationMs: track.durationMs,
         state: carriedMatch?.state ?? 'not-found',
         navidromeSongId: carriedMatch?.navidrome_song_id ?? null,
+        releaseRequestId: carriedMatch?.release_request_id ?? null,
         lastMatchedAt: carriedMatch?.last_matched_at ?? null,
       });
     });
@@ -286,7 +298,8 @@ export const loadPlaylistForReconcile = (
  *
  * Writes nothing when `snapshotAt` is not the playlist's stored snapshot time, so a reconcile that
  * started before a newer snapshot was saved cannot overwrite it. Outcomes for positions the
- * snapshot does not have are ignored.
+ * snapshot does not have are ignored. A `not-found` outcome leaves a `wanted` track wanted, so a
+ * rematch that runs before the requested release arrives keeps the track's release request.
  */
 export const recordTrackOutcomes = (
   database: DatabaseSync,
@@ -302,7 +315,9 @@ export const recordTrackOutcomes = (
     if (readPlaylistRow(database, spotifyPlaylistId)?.snapshot_at !== expectedSnapshotAt) return;
 
     const updateTrack = database.prepare(
-      `UPDATE playlist_tracks SET state = :state, navidrome_song_id = :navidromeSongId, last_matched_at = :lastMatchedAt
+      `UPDATE playlist_tracks
+       SET state = CASE WHEN state = 'wanted' AND :state = 'not-found' THEN state ELSE :state END,
+         navidrome_song_id = :navidromeSongId, last_matched_at = :lastMatchedAt
        WHERE spotify_playlist_id = :spotifyPlaylistId AND position = :position`
     );
     outcomes.forEach(({ position, state, navidromeSongId }) =>

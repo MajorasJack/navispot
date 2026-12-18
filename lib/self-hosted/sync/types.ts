@@ -31,3 +31,36 @@ export interface SyncedPlaylistSummary {
 }
 
 export type ReleaseMode = 'full-release' | 'single';
+
+export type ReleaseRequestState =
+  | 'queued'
+  | 'searching'
+  | 'downloading'
+  | 'importing'
+  | 'in-library'
+  | 'failed'
+  | 'gave-up'
+  | 'not-found';
+
+export interface ReleaseRequestSummary {
+  id: number;
+  foreignAlbumId: string;
+  albumTitle: string;
+  artistName: string;
+  mode: ReleaseMode;
+  state: ReleaseRequestState;
+  attempts: number;
+  lastSearchAt: string | null;
+  nextCheckAt: string;
+  lastError: string | null;
+  trackCount: number;
+  playlistCount: number;
+}
+
+export interface RequestItem {
+  position: number;
+  foreignAlbumId: string;
+  albumTitle: string;
+  artistName: string;
+  mode: ReleaseMode;
+}

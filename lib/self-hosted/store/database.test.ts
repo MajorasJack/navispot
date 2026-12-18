@@ -62,15 +62,15 @@ describe('openDatabase', () => {
     expect(row.user_version).toBe(MIGRATIONS.length)
   })
 
-  it('brings a new store to schema version 3', () => {
+  it('brings a new store to schema version 4', () => {
     const database = open(':memory:')
 
     const row = database.prepare('PRAGMA user_version').get() as { user_version: number }
 
-    expect(row.user_version).toBe(3)
+    expect(row.user_version).toBe(4)
   })
 
-  it('upgrades a version 1 store to version 3 and keeps its rows', () => {
+  it('upgrades a version 1 store to version 4 and keeps its rows', () => {
     const database = new DatabaseSync(':memory:')
     openDatabases.push(database)
     applyMigrations(database, MIGRATIONS.slice(0, 1))
@@ -84,12 +84,12 @@ describe('openDatabase', () => {
       .prepare('SELECT spotify_playlist_id, spotify_snapshot_id, last_error FROM synced_playlists')
       .get()
     const track = database.prepare('SELECT spotify_track_id, state, track_key, artists_json FROM playlist_tracks').get()
-    expect(version.user_version).toBe(3)
+    expect(version.user_version).toBe(4)
     expect({ ...playlist }).toEqual({ spotify_playlist_id: 'playlist-1', spotify_snapshot_id: '', last_error: null })
     expect({ ...track }).toEqual({ spotify_track_id: 'track-1', state: 'matched', track_key: '', artists_json: '[]' })
   })
 
-  it('upgrades a version 2 store to version 3 with no attempt time on its playlists', () => {
+  it('upgrades a version 2 store to version 4 with no attempt time on its playlists', () => {
     const database = new DatabaseSync(':memory:')
     openDatabases.push(database)
     applyMigrations(database, MIGRATIONS.slice(0, 2))
@@ -99,8 +99,47 @@ describe('openDatabase', () => {
 
     const version = database.prepare('PRAGMA user_version').get() as { user_version: number }
     const playlist = database.prepare('SELECT spotify_playlist_id, last_attempted_at FROM synced_playlists').get()
-    expect(version.user_version).toBe(3)
+    expect(version.user_version).toBe(4)
     expect({ ...playlist }).toEqual({ spotify_playlist_id: 'playlist-1', last_attempted_at: null })
+  })
+
+  it('upgrades a version 3 store to version 4 and keeps its release requests', () => {
+    const database = new DatabaseSync(':memory:')
+    openDatabases.push(database)
+    applyMigrations(database, MIGRATIONS.slice(0, 3))
+    database
+      .prepare("INSERT INTO release_requests (foreign_album_id, mode, state, next_check_at) VALUES (?, 'single', 'queued', ?)")
+      .run('album-1', '2026-12-01T10:00:00.000Z')
+
+    applyMigrations(database)
+
+    const version = database.prepare('PRAGMA user_version').get() as { user_version: number }
+    const request = database
+      .prepare(
+        'SELECT foreign_album_id, album_title, artist_name, lidarr_artist_id, lidarr_command_id, search_baseline, state_changed_at, created_at FROM release_requests'
+      )
+      .get()
+    expect(version.user_version).toBe(4)
+    expect({ ...request }).toEqual({
+      foreign_album_id: 'album-1',
+      album_title: '',
+      artist_name: '',
+      lidarr_artist_id: null,
+      lidarr_command_id: null,
+      search_baseline: null,
+      state_changed_at: '',
+      created_at: '',
+    })
+  })
+
+  it('indexes release requests by state', () => {
+    const database = open(':memory:')
+
+    const index = database
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_release_requests_state'")
+      .get()
+
+    expect(index).toBeDefined()
   })
 
   it('does not re-run migrations when reopened', () => {

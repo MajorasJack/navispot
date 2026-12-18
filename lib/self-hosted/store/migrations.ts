@@ -52,4 +52,14 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE synced_playlists ADD COLUMN last_attempted_at TEXT;
   `,
+  `
+  ALTER TABLE release_requests ADD COLUMN album_title TEXT NOT NULL DEFAULT '';
+  ALTER TABLE release_requests ADD COLUMN artist_name TEXT NOT NULL DEFAULT '';
+  ALTER TABLE release_requests ADD COLUMN lidarr_artist_id INTEGER;
+  ALTER TABLE release_requests ADD COLUMN lidarr_command_id INTEGER;
+  ALTER TABLE release_requests ADD COLUMN search_baseline TEXT;
+  ALTER TABLE release_requests ADD COLUMN state_changed_at TEXT NOT NULL DEFAULT '';
+  ALTER TABLE release_requests ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+  CREATE INDEX idx_release_requests_state ON release_requests (state);
+  `,
 ]

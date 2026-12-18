@@ -14,7 +14,7 @@ import {
   setNavidromePlaylistId,
   type StoredTrack,
 } from './playlist-store';
-import type { PlaylistSnapshot, SnapshotTrack } from './types';
+import type { PlaylistSnapshot, SnapshotTrack, TrackState } from './types';
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`;
 
@@ -59,6 +59,31 @@ describe('playlist store', () => {
 
   const storedTracks = (spotifyPlaylistId: string): StoredTrack[] =>
     loadPlaylistForReconcile(database, spotifyPlaylistId)?.tracks ?? [];
+
+  const insertReleaseRequest = (): number =>
+    Number(
+      database
+        .prepare(
+          `INSERT INTO release_requests (foreign_album_id, mode, state, next_check_at)
+           VALUES (?, 'full-release', 'queued', ?)`
+        )
+        .run(randomText('album'), FIRST_SAVE).lastInsertRowid
+    );
+
+  const linkTrack = (spotifyPlaylistId: string, position: number, state: TrackState, releaseRequestId: number): void => {
+    database
+      .prepare(
+        'UPDATE playlist_tracks SET state = ?, release_request_id = ? WHERE spotify_playlist_id = ? AND position = ?'
+      )
+      .run(state, releaseRequestId, spotifyPlaylistId, position);
+  };
+
+  const linkedTracks = (spotifyPlaylistId: string): { state: TrackState; releaseRequestId: number | null }[] =>
+    (
+      database
+        .prepare('SELECT state, release_request_id FROM playlist_tracks WHERE spotify_playlist_id = ? ORDER BY position')
+        .all(spotifyPlaylistId) as unknown as { state: TrackState; release_request_id: number | null }[]
+    ).map(({ state, release_request_id }) => ({ state, releaseRequestId: release_request_id }));
 
   describe('saveSnapshot', () => {
     it('stores every track as pending', () => {
@@ -202,6 +227,44 @@ describe('playlist store', () => {
       expect(getSyncedPlaylist(database, snapshot.spotifyPlaylistId)?.counts.pending).toBe(2);
     });
 
+    it('carries a wanted track over with its release request when re-saved', () => {
+      const wantedTrack = buildTrack();
+      const snapshot = buildSnapshot([wantedTrack]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      recordTrackOutcomes(
+        database,
+        snapshot.spotifyPlaylistId,
+        FIRST_SAVE,
+        [{ position: 0, state: 'not-found', navidromeSongId: null }],
+        MATCHED_AT
+      );
+      const releaseRequestId = insertReleaseRequest();
+      linkTrack(snapshot.spotifyPlaylistId, 0, 'wanted', releaseRequestId);
+
+      saveSnapshot(database, { ...snapshot, tracks: [buildTrack(), wantedTrack] }, SECOND_SAVE);
+
+      expect(linkedTracks(snapshot.spotifyPlaylistId)).toEqual([
+        { state: 'not-found', releaseRequestId: null },
+        { state: 'wanted', releaseRequestId },
+      ]);
+      expect(storedTracks(snapshot.spotifyPlaylistId)[1].lastMatchedAt).toBe(MATCHED_AT);
+    });
+
+    it('carries an unavailable track over with its state when re-saved', () => {
+      const unavailableTrack = buildTrack();
+      const snapshot = buildSnapshot([unavailableTrack]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      const releaseRequestId = insertReleaseRequest();
+      linkTrack(snapshot.spotifyPlaylistId, 0, 'unavailable', releaseRequestId);
+
+      saveSnapshot(database, { ...snapshot, tracks: [unavailableTrack, buildTrack()] }, SECOND_SAVE);
+
+      expect(linkedTracks(snapshot.spotifyPlaylistId)).toEqual([
+        { state: 'unavailable', releaseRequestId },
+        { state: 'not-found', releaseRequestId: null },
+      ]);
+    });
+
     it('carries duplicate tracks over in order of occurrence when re-saved', () => {
       const duplicatedTrack = buildTrack();
       const snapshot = buildSnapshot([duplicatedTrack, duplicatedTrack]);
@@ -306,6 +369,40 @@ describe('playlist store', () => {
         { state: 'not-found', navidromeSongId: null, lastMatchedAt: null },
         { state: 'matched', navidromeSongId, lastMatchedAt: MATCHED_AT },
       ]);
+    });
+
+    it('keeps a wanted track wanted when a rematch still finds nothing', () => {
+      const snapshot = buildSnapshot([buildTrack()]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      const releaseRequestId = insertReleaseRequest();
+      linkTrack(snapshot.spotifyPlaylistId, 0, 'wanted', releaseRequestId);
+
+      recordTrackOutcomes(
+        database,
+        snapshot.spotifyPlaylistId,
+        FIRST_SAVE,
+        [{ position: 0, state: 'not-found', navidromeSongId: null }],
+        MATCHED_AT
+      );
+
+      expect(linkedTracks(snapshot.spotifyPlaylistId)).toEqual([{ state: 'wanted', releaseRequestId }]);
+    });
+
+    it('matches a wanted track when a rematch finds it', () => {
+      const snapshot = buildSnapshot([buildTrack()]);
+      const navidromeSongId = randomText('song');
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      linkTrack(snapshot.spotifyPlaylistId, 0, 'wanted', insertReleaseRequest());
+
+      recordTrackOutcomes(
+        database,
+        snapshot.spotifyPlaylistId,
+        FIRST_SAVE,
+        [{ position: 0, state: 'matched', navidromeSongId }],
+        MATCHED_AT
+      );
+
+      expect(storedTracks(snapshot.spotifyPlaylistId)[0]).toMatchObject({ state: 'matched', navidromeSongId });
     });
 
     it('changes nothing when the snapshot is older than the stored one', () => {

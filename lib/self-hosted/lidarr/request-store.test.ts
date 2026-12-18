@@ -1,0 +1,373 @@
+// @vitest-environment node
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { openDatabase } from '@/lib/self-hosted/store/database'
+import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store'
+import type { RequestItem, SnapshotTrack, TrackState } from '@/lib/self-hosted/sync/types'
+import {
+  countActiveSearches,
+  createRequests,
+  findDueRequests,
+  listRequests,
+  markRequestTracks,
+  retryRequest,
+  updateRequest,
+} from './request-store'
+
+const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
+
+const buildTrack = (): SnapshotTrack => {
+  const spotifyTrackId = randomText('track')
+  return {
+    trackKey: `spotify:track:${spotifyTrackId}`,
+    spotifyTrackId,
+    title: randomText('title'),
+    artists: [randomText('artist')],
+    album: randomText('album'),
+    durationMs: Math.floor(Math.random() * 300_000) + 1000,
+    isrc: randomText('isrc'),
+  }
+}
+
+const SAVED_AT = '2026-12-01T10:00:00.000Z'
+const MATCHED_AT = '2026-12-01T11:00:00.000Z'
+const NOW = '2026-12-02T10:00:00.000Z'
+const LATER = '2026-12-02T12:00:00.000Z'
+
+interface LinkedTrackRow {
+  state: TrackState
+  release_request_id: number | null
+}
+
+describe('request store', () => {
+  let database: DatabaseSync
+
+  beforeEach(() => {
+    database = openDatabase(':memory:')
+  })
+
+  afterEach(() => {
+    database.close()
+  })
+
+  const savePlaylist = (states: TrackState[]): string => {
+    const spotifyPlaylistId = randomText('playlist')
+    saveSnapshot(
+      database,
+      {
+        spotifyPlaylistId,
+        name: randomText('name'),
+        spotifySnapshotId: randomText('snapshot'),
+        isPublic: false,
+        tracks: states.map(buildTrack),
+      },
+      SAVED_AT,
+    )
+    recordTrackOutcomes(
+      database,
+      spotifyPlaylistId,
+      SAVED_AT,
+      states.map((state, position) => ({
+        position,
+        state,
+        navidromeSongId: state === 'matched' ? randomText('song') : null,
+      })),
+      MATCHED_AT,
+    )
+    return spotifyPlaylistId
+  }
+
+  const buildItem = (position: number, overrides: Partial<RequestItem> = {}): RequestItem => ({
+    position,
+    foreignAlbumId: randomText('album'),
+    albumTitle: randomText('title'),
+    artistName: randomText('artist'),
+    mode: 'full-release',
+    ...overrides,
+  })
+
+  const readTrack = (spotifyPlaylistId: string, position: number): LinkedTrackRow =>
+    ({
+      ...(database
+        .prepare('SELECT state, release_request_id FROM playlist_tracks WHERE spotify_playlist_id = ? AND position = ?')
+        .get(spotifyPlaylistId, position) as unknown as LinkedTrackRow),
+    })
+
+  const readRequest = (id: number): Record<string, unknown> => ({
+    ...(database.prepare('SELECT * FROM release_requests WHERE id = ?').get(id) as Record<string, unknown>),
+  })
+
+  const setRequestState = (id: number, state: string, attempts = 0): void => {
+    database.prepare('UPDATE release_requests SET state = ?, attempts = ? WHERE id = ?').run(state, attempts, id)
+  }
+
+  const createSingleRequest = (nextCheckAt = NOW): number => {
+    const spotifyPlaylistId = savePlaylist(['not-found'])
+    const [requestId] = createRequests(database, spotifyPlaylistId, [buildItem(0)], nextCheckAt).requestIds
+    return requestId
+  }
+
+  describe('createRequests', () => {
+    it('stores a new request as queued and due now', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found'])
+      const item = buildItem(0, { mode: 'single' })
+
+      const { requestIds } = createRequests(database, spotifyPlaylistId, [item], NOW)
+
+      expect(readRequest(requestIds[0])).toMatchObject({
+        foreign_album_id: item.foreignAlbumId,
+        album_title: item.albumTitle,
+        artist_name: item.artistName,
+        mode: 'single',
+        state: 'queued',
+        attempts: 0,
+        next_check_at: NOW,
+        state_changed_at: NOW,
+        created_at: NOW,
+      })
+    })
+
+    it('shares one request between two tracks from the same album', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found', 'not-found'])
+      const foreignAlbumId = randomText('album')
+
+      const result = createRequests(
+        database,
+        spotifyPlaylistId,
+        [buildItem(0, { foreignAlbumId }), buildItem(1, { foreignAlbumId })],
+        NOW,
+      )
+
+      expect(result.requestIds).toHaveLength(1)
+      expect(result.linkedTracks).toBe(2)
+      expect([readTrack(spotifyPlaylistId, 0), readTrack(spotifyPlaylistId, 1)]).toEqual([
+        { state: 'wanted', release_request_id: result.requestIds[0] },
+        { state: 'wanted', release_request_id: result.requestIds[0] },
+      ])
+    })
+
+    it('reuses the request when a second playlist wants the same album', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['not-found'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+
+      const { requestIds } = createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], LATER)
+
+      expect(requestIds).toEqual([requestId])
+      expect(listRequests(database)).toMatchObject([{ id: requestId, trackCount: 2, playlistCount: 2 }])
+    })
+
+    it('resets a reused request that gave up', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['not-found'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+      setRequestState(requestId, 'gave-up', 4)
+      database.prepare('UPDATE release_requests SET last_error = ? WHERE id = ?').run(randomText('error'), requestId)
+
+      createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], LATER)
+
+      expect(readRequest(requestId)).toMatchObject({
+        state: 'queued',
+        attempts: 0,
+        next_check_at: LATER,
+        last_error: null,
+        state_changed_at: LATER,
+      })
+    })
+
+    it('leaves a reused request that is downloading unchanged', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['not-found'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+      setRequestState(requestId, 'downloading', 2)
+      const before = readRequest(requestId)
+
+      createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], LATER)
+
+      expect(readRequest(requestId)).toEqual(before)
+    })
+
+    it('does not link a matched track', () => {
+      const spotifyPlaylistId = savePlaylist(['matched'])
+
+      const { linkedTracks } = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW)
+
+      expect(linkedTracks).toBe(0)
+      expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'matched', release_request_id: null })
+    })
+
+    it('links an unavailable track again as wanted', () => {
+      const spotifyPlaylistId = savePlaylist(['unavailable'])
+
+      const { requestIds, linkedTracks } = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW)
+
+      expect(linkedTracks).toBe(1)
+      expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'wanted', release_request_id: requestIds[0] })
+    })
+
+    it('skips a position the playlist does not have', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found'])
+
+      const { linkedTracks } = createRequests(database, spotifyPlaylistId, [buildItem(5)], NOW)
+
+      expect(linkedTracks).toBe(0)
+    })
+  })
+
+  describe('listRequests', () => {
+    it('lists active requests first, then by next check time', () => {
+      const waitingId = createSingleRequest('2026-12-02T08:00:00.000Z')
+      const searchingId = createSingleRequest('2026-12-03T08:00:00.000Z')
+      const queuedId = createSingleRequest('2026-12-02T09:00:00.000Z')
+      setRequestState(waitingId, 'in-library')
+      setRequestState(searchingId, 'searching')
+
+      expect(listRequests(database).map(({ id }) => id)).toEqual([queuedId, searchingId, waitingId])
+    })
+  })
+
+  describe('findDueRequests', () => {
+    it('leaves out requests in a terminal state', () => {
+      const queuedId = createSingleRequest()
+      const terminalIds = [createSingleRequest(), createSingleRequest(), createSingleRequest()]
+      ;['in-library', 'gave-up', 'not-found'].forEach((state, index) => setRequestState(terminalIds[index], state))
+
+      expect(findDueRequests(database, NOW, 10).map(({ id }) => id)).toEqual([queuedId])
+    })
+
+    it('leaves out requests not yet due', () => {
+      const dueId = createSingleRequest(NOW)
+      createSingleRequest(LATER)
+
+      expect(findDueRequests(database, NOW, 10).map(({ id }) => id)).toEqual([dueId])
+    })
+
+    it('returns at most the limit, earliest first', () => {
+      const laterId = createSingleRequest('2026-12-02T09:00:00.000Z')
+      const earliestId = createSingleRequest('2026-12-02T08:00:00.000Z')
+      createSingleRequest('2026-12-02T09:30:00.000Z')
+
+      expect(findDueRequests(database, NOW, 2).map(({ id }) => id)).toEqual([earliestId, laterId])
+    })
+
+    it('returns the full stored row', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found'])
+      const item = buildItem(0)
+      const [requestId] = createRequests(database, spotifyPlaylistId, [item], NOW).requestIds
+
+      expect(findDueRequests(database, NOW, 1)).toEqual([
+        {
+          id: requestId,
+          foreignAlbumId: item.foreignAlbumId,
+          albumTitle: item.albumTitle,
+          artistName: item.artistName,
+          mode: item.mode,
+          state: 'queued',
+          lidarrAlbumId: null,
+          lidarrArtistId: null,
+          lidarrCommandId: null,
+          searchBaseline: null,
+          attempts: 0,
+          lastSearchAt: null,
+          nextCheckAt: NOW,
+          lastError: null,
+          stateChangedAt: NOW,
+          createdAt: NOW,
+        },
+      ])
+    })
+  })
+
+  describe('countActiveSearches', () => {
+    it('counts only searching and downloading requests', () => {
+      const states = ['searching', 'downloading', 'downloading', 'importing', 'queued', 'failed']
+      states.forEach((state) => setRequestState(createSingleRequest(), state))
+
+      expect(countActiveSearches(database)).toBe(3)
+    })
+  })
+
+  describe('updateRequest', () => {
+    it('sets the state change time when the state changes', () => {
+      const requestId = createSingleRequest()
+
+      updateRequest(database, requestId, { state: 'searching', lidarrCommandId: 42, attempts: 1 }, LATER)
+
+      expect(readRequest(requestId)).toMatchObject({
+        state: 'searching',
+        lidarr_command_id: 42,
+        attempts: 1,
+        state_changed_at: LATER,
+      })
+    })
+
+    it('keeps the state change time when the state stays the same', () => {
+      const requestId = createSingleRequest()
+
+      updateRequest(database, requestId, { state: 'queued', nextCheckAt: LATER, lastError: 'Lidarr is down' }, LATER)
+
+      expect(readRequest(requestId)).toMatchObject({
+        state: 'queued',
+        next_check_at: LATER,
+        last_error: 'Lidarr is down',
+        state_changed_at: NOW,
+      })
+    })
+  })
+
+  describe('markRequestTracks', () => {
+    it('moves wanted tracks to unavailable across two playlists', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['not-found', 'matched'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+      createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], NOW)
+
+      const moved = markRequestTracks(database, requestId, 'wanted', 'unavailable')
+
+      expect(moved).toBe(2)
+      expect([readTrack(firstPlaylistId, 0), readTrack(secondPlaylistId, 0), readTrack(secondPlaylistId, 1)]).toEqual([
+        { state: 'unavailable', release_request_id: requestId },
+        { state: 'unavailable', release_request_id: requestId },
+        { state: 'matched', release_request_id: null },
+      ])
+    })
+  })
+
+  describe('retryRequest', () => {
+    it('resets a request that gave up and wants its tracks again', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found'])
+      const [requestId] = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW).requestIds
+      setRequestState(requestId, 'gave-up', 4)
+      markRequestTracks(database, requestId, 'wanted', 'unavailable')
+
+      const retried = retryRequest(database, requestId, LATER)
+
+      expect(retried).toBe(true)
+      expect(readRequest(requestId)).toMatchObject({
+        state: 'queued',
+        attempts: 0,
+        next_check_at: LATER,
+        last_error: null,
+      })
+      expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'wanted', release_request_id: requestId })
+    })
+
+    it('refuses a request that is downloading and changes nothing', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found'])
+      const [requestId] = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW).requestIds
+      setRequestState(requestId, 'downloading', 2)
+      markRequestTracks(database, requestId, 'wanted', 'unavailable')
+      const before = readRequest(requestId)
+
+      const retried = retryRequest(database, requestId, LATER)
+
+      expect(retried).toBe(false)
+      expect(readRequest(requestId)).toEqual(before)
+      expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'unavailable', release_request_id: requestId })
+    })
+  })
+})
