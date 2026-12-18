@@ -41,4 +41,12 @@ export const MIGRATIONS: readonly string[] = [
 
   CREATE INDEX idx_playlist_tracks_release_request_id ON playlist_tracks (release_request_id);
   `,
+  `
+  ALTER TABLE synced_playlists ADD COLUMN spotify_snapshot_id TEXT NOT NULL DEFAULT '';
+  ALTER TABLE synced_playlists ADD COLUMN last_error TEXT;
+  ALTER TABLE playlist_tracks ADD COLUMN track_key TEXT NOT NULL DEFAULT '';
+  ALTER TABLE playlist_tracks ADD COLUMN artists_json TEXT NOT NULL DEFAULT '[]';
+  CREATE UNIQUE INDEX idx_synced_playlists_navidrome_playlist_id
+    ON synced_playlists (navidrome_playlist_id) WHERE navidrome_playlist_id IS NOT NULL;
+  `,
 ]

@@ -62,6 +62,33 @@ describe('openDatabase', () => {
     expect(row.user_version).toBe(MIGRATIONS.length)
   })
 
+  it('brings a new store to schema version 2', () => {
+    const database = open(':memory:')
+
+    const row = database.prepare('PRAGMA user_version').get() as { user_version: number }
+
+    expect(row.user_version).toBe(2)
+  })
+
+  it('upgrades a version 1 store to version 2 and keeps its rows', () => {
+    const database = new DatabaseSync(':memory:')
+    openDatabases.push(database)
+    applyMigrations(database, MIGRATIONS.slice(0, 1))
+    insertPlaylist(database, 'playlist-1')
+    insertTrack(database, 'playlist-1', 'matched')
+
+    applyMigrations(database)
+
+    const version = database.prepare('PRAGMA user_version').get() as { user_version: number }
+    const playlist = database
+      .prepare('SELECT spotify_playlist_id, spotify_snapshot_id, last_error FROM synced_playlists')
+      .get()
+    const track = database.prepare('SELECT spotify_track_id, state, track_key, artists_json FROM playlist_tracks').get()
+    expect(version.user_version).toBe(2)
+    expect({ ...playlist }).toEqual({ spotify_playlist_id: 'playlist-1', spotify_snapshot_id: '', last_error: null })
+    expect({ ...track }).toEqual({ spotify_track_id: 'track-1', state: 'matched', track_key: '', artists_json: '[]' })
+  })
+
   it('does not re-run migrations when reopened', () => {
     const filePath = path.join(temporaryDirectory, DATABASE_FILE_NAME)
     const firstConnection = open(filePath)

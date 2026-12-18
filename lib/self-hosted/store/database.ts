@@ -20,6 +20,26 @@ const assertSupportedVersion = (version: number, supportedVersion: number): void
 }
 
 /**
+ * Runs `work` inside one immediate transaction and returns its result.
+ *
+ * The write lock is taken before `work` runs. When `work` throws, the transaction is rolled back
+ * and the original error is rethrown, even when the rollback itself fails.
+ */
+export const runInTransaction = <Result>(database: DatabaseSync, work: () => Result): Result => {
+  database.exec('BEGIN IMMEDIATE')
+  try {
+    const result = work()
+    database.exec('COMMIT')
+    return result
+  } catch (error) {
+    try {
+      database.exec('ROLLBACK')
+    } catch {}
+    throw error
+  }
+}
+
+/**
  * Brings the database up to the latest schema version inside one immediate transaction.
  *
  * Throws when the store was created by a newer version of NaviSpot. The version is re-read once
@@ -33,19 +53,12 @@ export const applyMigrations = (database: DatabaseSync, migrations: readonly str
   assertSupportedVersion(initialVersion, supportedVersion)
   if (initialVersion === supportedVersion) return
 
-  database.exec('BEGIN IMMEDIATE')
-  try {
+  runInTransaction(database, () => {
     const currentVersion = readUserVersion(database)
     assertSupportedVersion(currentVersion, supportedVersion)
     migrations.slice(currentVersion).forEach((migration) => database.exec(migration))
     database.exec(`PRAGMA user_version = ${supportedVersion}`)
-    database.exec('COMMIT')
-  } catch (error) {
-    try {
-      database.exec('ROLLBACK')
-    } catch {}
-    throw error
-  }
+  })
 }
 
 export const openDatabase = (filePath: string): DatabaseSync => {
