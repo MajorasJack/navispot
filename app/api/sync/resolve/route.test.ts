@@ -90,6 +90,7 @@ describe('/api/sync/resolve', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     authoriseSelfHostedRequest.mockReset();
     database.close();
   });
@@ -203,6 +204,37 @@ describe('/api/sync/resolve', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not be reached' }],
+    });
+  });
+
+  it("resolves a song Lidarr's text search misses through a MusicBrainz recording search", async () => {
+    const track = buildTrack();
+    const spotifyPlaylistId = savePlaylist([track], ['not-found']);
+    const album = { ...albumFor(track), albumType: 'EP' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          recordings: [
+            {
+              title: track.title,
+              'artist-credit': [{ name: track.artists[0], joinphrase: '' }],
+              releases: [{ 'release-group': { id: album.foreignAlbumId, title: album.title, 'primary-type': 'EP' } }],
+            },
+          ],
+        })
+      )
+    );
+    lookupAlbums.mockImplementation((term: string) =>
+      Promise.resolve(term === `lidarr:${album.foreignAlbumId}` ? [album] : [])
+    );
+
+    const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+
+    expect(await response.json()).toEqual({
+      results: [
+        expect.objectContaining({ position: 0, foundBy: 'text', release: expect.objectContaining({ foreignAlbumId: album.foreignAlbumId }) }),
+      ],
     });
   });
 });

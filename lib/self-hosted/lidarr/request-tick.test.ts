@@ -6,6 +6,7 @@ import { openDatabase } from '@/lib/self-hosted/store/database'
 import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseRequestState, SnapshotTrack, TrackState } from '@/lib/self-hosted/sync/types'
 import { SEARCH_CHECK_MS, TRANSIENT_RETRY_MS } from './advance-request'
+import { createLidarrClient } from './client'
 import { createFakeLidarr, type FakeLidarr } from './fake-lidarr'
 import { createRequests, updateRequest, type RequestChanges } from './request-store'
 import { createRequestTick } from './request-tick'
@@ -62,6 +63,7 @@ describe('createRequestTick', () => {
 
   afterEach(() => {
     database.close()
+    vi.unstubAllGlobals()
   })
 
   const runTick = (client: FakeLidarr['client'] | null = lidarr.client): Promise<void> =>
@@ -158,6 +160,21 @@ describe('createRequestTick', () => {
       { state: 'queued', attempts: 0, next_check_at: at(TRANSIENT_RETRY_MS), last_error: 'Lidarr: Lidarr could not be reached' },
       { state: 'searching', attempts: 2, next_check_at: at(TRANSIENT_RETRY_MS), last_error: 'Lidarr: Lidarr could not be reached' },
     ])
+  })
+
+  it('starts a queued request when the queue holds a download without an album', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({ records: [{ albumId: null, trackedDownloadState: 'importFailed', title: randomText('download') }] }),
+      ),
+    )
+    const queueReader = createLidarrClient({ url: 'http://lidarr:8686', apiKey: API_KEY })
+    const requestId = createRequest(releaseIds[0])
+
+    await runTick({ ...lidarr.client, getQueue: queueReader.getQueue })
+
+    expect(readRequest(requestId).state).toBe('searching')
   })
 
   it('keeps earlier results and postpones the rest when one request hits a transient error', async () => {

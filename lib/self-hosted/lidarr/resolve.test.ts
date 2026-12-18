@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import { LidarrError, type LidarrAlbum, type LidarrAlbumLookup, type SongToResolve } from './types'
 import { prefetchIsrcLookup, resolveSong } from './resolve'
@@ -321,6 +321,65 @@ describe('resolveSong', () => {
 
     expect(result.release).toBeNull()
     expect(result.error).toBe('Lidarr returned an unexpected response')
+  })
+})
+
+describe('resolveSong MusicBrainz fallback', () => {
+  const song = buildSong({ isrc: undefined, artist: 'Disgracing', album: 'Abyss', title: 'Hollow' })
+  const textMissThen = (albums: LidarrAlbum[]): Mock<(term: string) => Promise<LidarrAlbum[]>> =>
+    vi.fn(async (term: string): Promise<LidarrAlbum[]> => (term.startsWith('lidarr:') ? albums : []))
+
+  it('resolves through the release group MusicBrainz finds when the text search finds nothing', async () => {
+    const lookupAlbums = textMissThen([
+      buildAlbum({ foreignAlbumId: 'group-ep', title: 'Abyss', albumType: 'EP', artist: { artistName: 'Disgracing', foreignArtistId: 'artist-id' } }),
+    ])
+    const searchRecordings = vi.fn().mockResolvedValue([buildGroup({ id: 'group-ep', title: 'Abyss', primaryType: 'EP' })])
+
+    const result = await resolveSong(song, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn(), searchRecordings })
+
+    expect(searchRecordings).toHaveBeenCalledWith('Disgracing', 'Hollow')
+    expect(lookupAlbums).toHaveBeenLastCalledWith('lidarr:group-ep')
+    expect(result).toMatchObject({ foundBy: 'text', fellBackToAlbum: false, release: { foreignAlbumId: 'group-ep', title: 'Abyss' } })
+  })
+
+  it('does not search MusicBrainz when the text search finds a release', async () => {
+    const searchRecordings = vi.fn()
+
+    await resolveSong(buildSong({ isrc: undefined }), {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([buildAlbum()])),
+      lookupIsrc: vi.fn(),
+      searchRecordings,
+    })
+
+    expect(searchRecordings).not.toHaveBeenCalled()
+  })
+
+  it('prefers the single release group in single mode', async () => {
+    const lookupAlbums = textMissThen([
+      buildAlbum({ foreignAlbumId: 'group-single', title: 'Hollow', albumType: 'Single', artist: { artistName: 'Disgracing', foreignArtistId: 'artist-id' } }),
+    ])
+    const searchRecordings = vi.fn().mockResolvedValue([
+      buildGroup({ id: 'group-ep', title: 'Abyss', primaryType: 'EP' }),
+      buildGroup({ id: 'group-single', title: 'Hollow', primaryType: 'Single' }),
+    ])
+
+    const result = await resolveSong({ ...song, mode: 'single' }, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn(), searchRecordings })
+
+    expect(result).toMatchObject({ foundBy: 'text', fellBackToAlbum: false, release: { foreignAlbumId: 'group-single' } })
+  })
+
+  it('reports no release with an error when the MusicBrainz search fails', async () => {
+    const searchRecordings = vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable'))
+
+    const result = await resolveSong(song, { lidarr: buildLidarr(textMissThen([])), lookupIsrc: vi.fn(), searchRecordings })
+
+    expect(result).toEqual({
+      key: 'song-1',
+      release: null,
+      foundBy: null,
+      fellBackToAlbum: false,
+      error: 'MusicBrainz could not be searched for this song',
+    })
   })
 })
 

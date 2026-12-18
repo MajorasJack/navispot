@@ -13,9 +13,12 @@ import {
 
 export type IsrcLookup = (isrc: string) => Promise<MbReleaseGroup[]>
 
+export type RecordingSearch = (artist: string, title: string) => Promise<MbReleaseGroup[]>
+
 interface ResolverDependencies {
   lidarr: LidarrAlbumLookup
   lookupIsrc: IsrcLookup
+  searchRecordings?: RecordingSearch
 }
 
 interface Found {
@@ -25,6 +28,9 @@ interface Found {
 
 const UNEXPECTED_RESPONSE_MESSAGE = 'Lidarr returned an unexpected response'
 const METADATA_SEARCH_FAILED_MESSAGE = "Lidarr's metadata search failed for this song"
+const MUSICBRAINZ_SEARCH_FAILED_MESSAGE = 'MusicBrainz could not be searched for this song'
+
+class MusicBrainzSearchError extends Error {}
 
 const RELEASE_TYPES: Record<string, ReleaseType> = {
   album: 'Album',
@@ -61,6 +67,7 @@ const toResolvedRelease = ({ album }: Found): ResolvedRelease => {
 }
 
 const errorMessageFor = (error: unknown): string => {
+  if (error instanceof MusicBrainzSearchError) return MUSICBRAINZ_SEARCH_FAILED_MESSAGE
   if (error instanceof LidarrError) {
     if (error.kind === 'unauthorised') return "Lidarr rejected NaviSpot's API key"
     if (error.kind === 'unreachable') return 'Lidarr could not be reached'
@@ -70,6 +77,21 @@ const errorMessageFor = (error: unknown): string => {
   return UNEXPECTED_RESPONSE_MESSAGE
 }
 
+const findByReleaseGroup = async (
+  groups: MbReleaseGroup[],
+  song: SongToResolve,
+  lidarr: LidarrAlbumLookup,
+): Promise<Found | null> => {
+  const selection = pickReleaseGroup(groups, song)
+  if (!selection) return null
+
+  const album = (await lidarr.lookupAlbums(`lidarr:${selection.group.id}`)).find(
+    ({ foreignAlbumId }) => foreignAlbumId === selection.group.id,
+  )
+
+  return album ? { album, fellBackToAlbum: selection.fellBackToAlbum } : null
+}
+
 const findByIsrc = async (
   song: SongToResolve,
   { lidarr, lookupIsrc }: ResolverDependencies,
@@ -77,17 +99,28 @@ const findByIsrc = async (
   if (!song.isrc) return null
 
   try {
-    const selection = pickReleaseGroup(await lookupIsrc(song.isrc), song)
-    if (!selection) return null
-
-    const album = (await lidarr.lookupAlbums(`lidarr:${selection.group.id}`)).find(
-      ({ foreignAlbumId }) => foreignAlbumId === selection.group.id,
-    )
-
-    return album ? { album, fellBackToAlbum: selection.fellBackToAlbum } : null
+    return await findByReleaseGroup(await lookupIsrc(song.isrc), song, lidarr)
   } catch {
     return null
   }
+}
+
+/**
+ * Searches MusicBrainz recordings by artist and title, for artists Lidarr's text search has not
+ * indexed, and confirms the chosen release group with Lidarr. A failed MusicBrainz search is
+ * raised as a `MusicBrainzSearchError`.
+ */
+const findByRecording = async (
+  song: SongToResolve,
+  { lidarr, searchRecordings }: ResolverDependencies,
+): Promise<Found | null> => {
+  if (!searchRecordings || song.artist.trim() === '' || song.title.trim() === '') return null
+
+  const groups = await searchRecordings(song.artist, song.title).catch((): never => {
+    throw new MusicBrainzSearchError(MUSICBRAINZ_SEARCH_FAILED_MESSAGE)
+  })
+
+  return findByReleaseGroup(groups, song, lidarr)
 }
 
 const isTermSpecificFailure = (error: unknown): boolean =>
@@ -165,8 +198,10 @@ export const prefetchIsrcLookup = (
 }
 
 /**
- * Resolves a song to a Lidarr release, trying its ISRC through MusicBrainz first and then a text
- * search. Failures are returned as `error` on the result rather than thrown.
+ * Resolves a song to a Lidarr release, trying its ISRC through MusicBrainz first, then Lidarr's
+ * text search, and last a MusicBrainz recording search by artist and title when one is given.
+ * A match from either text stage is reported as found by `text`. Failures are returned as
+ * `error` on the result rather than thrown.
  */
 export const resolveSong = async (
   song: SongToResolve,
@@ -174,7 +209,8 @@ export const resolveSong = async (
 ): Promise<ResolveResult> => {
   try {
     const isrcMatch = await findByIsrc(song, dependencies)
-    const found = isrcMatch ?? (await findByText(song, dependencies))
+    const found =
+      isrcMatch ?? (await findByText(song, dependencies)) ?? (await findByRecording(song, dependencies))
 
     return found
       ? {

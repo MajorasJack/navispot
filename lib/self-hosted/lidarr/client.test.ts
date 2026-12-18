@@ -186,6 +186,42 @@ describe('createLidarrClient', () => {
     ])
   })
 
+  it('skips queue records without an album', async () => {
+    stubFetch(
+      jsonResponse({
+        records: [
+          { albumId: null, trackedDownloadState: 'importFailed', title: 'Unmatched - Discography' },
+          { albumId: 4, trackedDownloadState: 'downloading' },
+        ],
+      }),
+    )
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toEqual([
+      { albumId: 4, trackedDownloadState: 'downloading', statusMessage: null },
+    ])
+  })
+
+  it('skips history records without an album', async () => {
+    stubFetch(
+      jsonResponse([
+        { albumId: null, eventType: 'grabbed', date: '2026-12-18T01:00:00Z' },
+        { albumId: 5, eventType: 'grabbed', date: '2026-12-18T02:00:00Z' },
+      ]),
+    )
+
+    await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).resolves.toEqual([
+      { albumId: 5, eventType: 'grabbed', date: '2026-12-18T02:00:00.000Z', message: null },
+    ])
+  })
+
+  it('reports a history record with an album but no event type as bad-response', async () => {
+    stubFetch(jsonResponse([{ albumId: 5, date: '2026-12-18T02:00:00Z' }]))
+
+    await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).rejects.toMatchObject({
+      kind: 'bad-response',
+    })
+  })
+
   it('reads the root folders and profiles Lidarr can add to', async () => {
     const fetchMock = stubFetch(
       jsonResponse([{ id: 1, path: '/music' }]),

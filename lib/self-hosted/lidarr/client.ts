@@ -45,14 +45,14 @@ export interface LidarrClient {
 }
 
 interface RawQueueRecord {
-  albumId: number
+  albumId: unknown
   trackedDownloadState?: string
   errorMessage?: string
   statusMessages?: { messages?: string[] }[]
 }
 
 interface RawHistoryRecord {
-  albumId: number
+  albumId: unknown
   eventType: string
   date: string
   data?: { message?: string }
@@ -125,6 +125,9 @@ const requireString = (value: unknown): string => {
   return value
 }
 
+const hasAlbum = <T extends { albumId: unknown }>(record: T): record is T & { albumId: number } =>
+  typeof record.albumId === 'number'
+
 const requireAlbum = (value: unknown): LidarrAlbum => {
   if (!isRecord(value) || typeof value.title !== 'string' || !isRecord(value.artist)) {
     throw badResponse()
@@ -152,7 +155,9 @@ const sleep = (durationMs: number): Promise<void> =>
  * times out after ten seconds and honours an optional caller abort signal.
  * Failures are raised as `LidarrError` with a stable `kind`, except an abort
  * from the caller's signal, which is rethrown as an `AbortError`. Album lookups
- * retry once on a transient 502 or 504. Unexpected response shapes are `bad-response`.
+ * retry once on a transient 502 or 504. Unexpected response shapes are `bad-response`. Queue
+ * and history records without a numeric album id, such as downloads Lidarr could not match to
+ * an album, are skipped.
  */
 export const createLidarrClient = (
   config: { url: string; apiKey: string },
@@ -278,8 +283,8 @@ export const createLidarrClient = (
       const body = await getJson<unknown>(`/queue?page=1&pageSize=${QUEUE_PAGE_SIZE}`, signal)
       const records = requireRecords(isRecord(body) ? body.records : undefined) as unknown as RawQueueRecord[]
 
-      return records.map((record) => ({
-        albumId: requireNumber(record.albumId),
+      return records.filter(hasAlbum).map((record) => ({
+        albumId: record.albumId,
         trackedDownloadState: record.trackedDownloadState ?? '',
         statusMessage: record.statusMessages?.[0]?.messages?.[0] ?? record.errorMessage ?? null,
       }))
@@ -290,8 +295,8 @@ export const createLidarrClient = (
         await getJson<unknown>(`/history/since?date=${encodeURIComponent(since)}`, signal),
       ) as unknown as RawHistoryRecord[]
 
-      return records.map((record) => ({
-        albumId: requireNumber(record.albumId),
+      return records.filter(hasAlbum).map((record) => ({
+        albumId: record.albumId,
         eventType: requireString(record.eventType),
         date: toValidTimestamp(record.date),
         message: record.data?.message ?? null,

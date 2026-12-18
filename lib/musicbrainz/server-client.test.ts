@@ -375,4 +375,106 @@ describe('musicbrainz server client', () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
   })
+
+  describe('searchReleaseGroupsByRecording', () => {
+    const artistCredit = (...names: string[]): Record<string, unknown>[] =>
+      names.map((name) => ({ name, joinphrase: '', artist: { id: `artist-${name}`, name } }))
+
+    const recording = (
+      title: string,
+      credit: Record<string, unknown>[],
+      releases: Record<string, unknown>[],
+    ): Record<string, unknown> => ({ id: `rec-${title}`, title, 'artist-credit': credit, releases })
+
+    it('searches recordings by the escaped title and artist with the user agent', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ recordings: [] }))
+
+      await client.searchReleaseGroupsByRecording('AC/DC', 'Hells "Bells" (feat. Someone)')
+
+      const url = new URL(String(fetchMock.mock.calls[0][0]))
+      expect({
+        path: `${url.origin}${url.pathname}`,
+        query: url.searchParams.get('query'),
+        limit: url.searchParams.get('limit'),
+        format: url.searchParams.get('fmt'),
+        headers: fetchMock.mock.calls[0][1].headers,
+      }).toEqual({
+        path: 'https://musicbrainz.org/ws/2/recording',
+        query: 'recording:"Hells \\"Bells\\"" AND artist:"AC\\/DC"',
+        limit: '10',
+        format: 'json',
+        headers: { 'User-Agent': 'NaviSpot/0.1.0 ( https://github.com/betsha1830/navispot )', Accept: 'application/json' },
+      })
+    })
+
+    it('maps the release groups of matching recordings', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [
+            recording('Song', artistCredit('Disgracing'), [
+              release({ id: 'group-ep', title: 'The EP', 'primary-type': 'EP' }, '2021-05-01'),
+              release({ id: 'group-single', title: 'Song', 'primary-type': 'Single' }, '2021-03-01'),
+            ]),
+          ],
+        }),
+      )
+
+      await expect(client.searchReleaseGroupsByRecording('Disgracing', 'Song')).resolves.toEqual([
+        { id: 'group-ep', title: 'The EP', primaryType: 'EP', firstReleaseDate: '2021-05-01' },
+        { id: 'group-single', title: 'Song', primaryType: 'Single', firstReleaseDate: '2021-03-01' },
+      ])
+    })
+
+    it('ignores recordings by other artists', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [
+            recording('Song', artistCredit('Somebody Else'), [release({ id: 'group-other', title: 'Song', 'primary-type': 'Single' })]),
+            recording('Song', artistCredit('Disgracing'), [release({ id: 'group-own', title: 'Song', 'primary-type': 'Single' })]),
+          ],
+        }),
+      )
+
+      const groups = await client.searchReleaseGroupsByRecording('Disgracing', 'Song')
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-own'])
+    })
+
+    it('ignores recordings with a different title', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [
+            recording('Song (VIP Remix)', artistCredit('Disgracing'), [release({ id: 'group-remix', title: 'Remixes', 'primary-type': 'EP' })]),
+            recording('Song - Radio Edit', artistCredit('Disgracing'), [release({ id: 'group-edit', title: 'Song', 'primary-type': 'Single' })]),
+          ],
+        }),
+      )
+
+      const groups = await client.searchReleaseGroupsByRecording('Disgracing', 'Song')
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-edit'])
+    })
+
+    it('keeps a recording credited to the artist alongside others', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [
+            recording('Song', artistCredit('Disgracing', 'Guest'), [release({ id: 'group-joint', title: 'Song', 'primary-type': 'Single' })]),
+          ],
+        }),
+      )
+
+      const groups = await client.searchReleaseGroupsByRecording('Disgracing', 'Song')
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-joint'])
+    })
+
+    it('rejects when MusicBrainz responds with an error status', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({}, { status: 500 }))
+
+      await expect(client.searchReleaseGroupsByRecording('Disgracing', 'Song')).rejects.toThrow(
+        'MusicBrainz responded with status 500',
+      )
+    })
+  })
 })

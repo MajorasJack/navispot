@@ -1,4 +1,5 @@
 import 'server-only'
+import { cleanSearchTitle, normaliseTitle } from '@/lib/self-hosted/lidarr/release-selection'
 import { createTtlCache } from '@/lib/support/ttl-cache'
 
 export interface MbReleaseGroup {
@@ -11,7 +12,9 @@ export interface MbReleaseGroup {
 interface MbRecordingSearchResponse {
   count?: number
   recordings?: {
+    title?: string
     isrcs?: string[]
+    'artist-credit'?: { name?: string; joinphrase?: string; artist?: { name?: string } }[]
     releases?: {
       date?: string | null
       'release-group'?: {
@@ -38,6 +41,8 @@ const ISRCS_PER_REQUEST = 25
 const ISRC_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const ISRC_CACHE_MAX_ENTRIES = 2_000
 const UNAVAILABLE_MESSAGE = 'MusicBrainz is unavailable'
+const RECORDING_SEARCH_LIMIT = 10
+const LUCENE_SPECIAL_CHARACTERS = /[+\-&|!(){}[\]^"~*?:\\/]/g
 const ISRC_PATTERN = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/i
 const KNOWN_PRIMARY_TYPES = new Set(['Album', 'Single', 'EP', 'Other'])
 
@@ -76,14 +81,16 @@ const releaseGroupsByIsrcCache = createTtlCache<string, MbReleaseGroup[]>({
 const buildSearchUrl = (isrcs: string[], offset: number): string =>
   `${MUSICBRAINZ_BASE_URL}/recording?query=${encodeURIComponent(isrcs.map((isrc) => `isrc:${isrc}`).join(' OR '))}&limit=${PAGE_SIZE}&offset=${offset}&fmt=json`
 
-const fetchSearch = (url: string): Promise<Response> =>
-  enqueueRequest(() =>
-    fetch(url, {
+const fetchSearch = (url: string, signal?: AbortSignal): Promise<Response> =>
+  enqueueRequest(() => {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+
+    return fetch(url, {
       headers: { 'User-Agent': MUSICBRAINZ_USER_AGENT, Accept: 'application/json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       cache: 'no-store',
-    }),
-  )
+    })
+  })
 
 const retryAfterMs = (response: Response): number => {
   const seconds = Number.parseInt(response.headers.get('Retry-After') ?? '', 10)
@@ -91,8 +98,8 @@ const retryAfterMs = (response: Response): number => {
   return (Number.isFinite(seconds) && seconds >= 0 ? seconds : DEFAULT_RETRY_AFTER_SECONDS) * 1000
 }
 
-const requestWithRetry = async (url: string): Promise<Response> => {
-  const response = await fetchSearch(url)
+const requestWithRetry = async (url: string, signal?: AbortSignal): Promise<Response> => {
+  const response = await fetchSearch(url, signal)
   if (response.status !== 503) {
     return response
   }
@@ -104,14 +111,14 @@ const requestWithRetry = async (url: string): Promise<Response> => {
 
   await sleep(waitMs)
 
-  return fetchSearch(url)
+  return fetchSearch(url, signal)
 }
 
 const toPrimaryType = (value: string | null | undefined): MbReleaseGroup['primaryType'] =>
   value ? (KNOWN_PRIMARY_TYPES.has(value) ? (value as MbReleaseGroup['primaryType']) : 'Other') : null
 
-const searchPage = async (isrcs: string[], offset: number): Promise<MbRecordingSearchResponse> => {
-  const response = await requestWithRetry(buildSearchUrl(isrcs, offset))
+const readSearch = async (url: string, signal?: AbortSignal): Promise<MbRecordingSearchResponse> => {
+  const response = await requestWithRetry(url, signal)
 
   if (response.status === 404) {
     return { count: 0, recordings: [] }
@@ -129,7 +136,7 @@ const searchRecordings = async (isrcs: string[]): Promise<MbRecording[]> => {
   const recordings: MbRecording[] = []
 
   for (let page = 0; page < MAXIMUM_PAGES; page += 1) {
-    const { count = 0, recordings: pageRecordings = [] } = await searchPage(isrcs, recordings.length)
+    const { count = 0, recordings: pageRecordings = [] } = await readSearch(buildSearchUrl(isrcs, recordings.length))
     recordings.push(...pageRecordings)
     if (pageRecordings.length === 0 || recordings.length >= count) break
   }
@@ -197,4 +204,45 @@ export const lookupReleaseGroupsByIsrcs = async (isrcs: string[]): Promise<Map<s
   }
 
   return new Map(requested.map((isrc) => [isrc, results.get(isrc) ?? []]))
+}
+
+const escapeLucene = (value: string): string => value.replace(LUCENE_SPECIAL_CHARACTERS, '\\$&')
+
+const buildRecordingSearchUrl = (artist: string, title: string): string =>
+  `${MUSICBRAINZ_BASE_URL}/recording?query=${encodeURIComponent(
+    `recording:"${escapeLucene(cleanSearchTitle(title))}" AND artist:"${escapeLucene(artist.trim())}"`,
+  )}&fmt=json&limit=${RECORDING_SEARCH_LIMIT}`
+
+const creditNames = (recording: MbRecording): string[] => {
+  const credits = recording['artist-credit'] ?? []
+
+  return [
+    credits.map(({ name, joinphrase }) => `${name ?? ''}${joinphrase ?? ''}`).join(''),
+    ...credits.flatMap(({ name, artist }) => [name ?? '', artist?.name ?? '']),
+  ]
+}
+
+const isRecordingOf = (recording: MbRecording, artist: string, title: string): boolean =>
+  normaliseTitle(recording.title ?? '') === normaliseTitle(title) &&
+  creditNames(recording).some((name) => name !== '' && normaliseTitle(name) === normaliseTitle(artist))
+
+/**
+ * Searches MusicBrainz recordings by artist and title and returns the release groups of the
+ * recordings that are by that artist and carry that title, comparing both after normalising.
+ * The request shares the one-per-second rate queue and retries once on a short 503. A failure
+ * rejects; a 404 gives an empty list.
+ */
+export const searchReleaseGroupsByRecording = async (
+  artist: string,
+  title: string,
+  signal?: AbortSignal,
+): Promise<MbReleaseGroup[]> => {
+  const { recordings = [] } = await readSearch(buildRecordingSearchUrl(artist, title), signal)
+  const groups = new Map<string, MbReleaseGroup>()
+
+  recordings
+    .filter((recording) => isRecordingOf(recording, artist, title))
+    .forEach((recording) => mergeReleaseGroups(groups, recording))
+
+  return [...groups.values()]
 }

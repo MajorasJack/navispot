@@ -1,15 +1,16 @@
 import 'server-only'
-import { lookupReleaseGroupsByIsrcs } from '@/lib/musicbrainz/server-client'
+import { lookupReleaseGroupsByIsrcs, searchReleaseGroupsByRecording } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseMode, ResolvedTrack } from '@/lib/self-hosted/sync/types'
 import type { LidarrClient } from './client'
-import { prefetchIsrcLookup, resolveSong } from './resolve'
+import { prefetchIsrcLookup, resolveSong, type RecordingSearch } from './resolve'
 import { isAlbumComplete } from './start-request'
 import type { LidarrAlbum, LidarrAlbumLookup, ResolveResult, SongToResolve } from './types'
 
 export interface ResolveTracksDependencies {
   lidarr: Pick<LidarrClient, 'lookupAlbums'>
   lookupIsrcs?: typeof lookupReleaseGroupsByIsrcs
+  searchRecordings?: RecordingSearch
 }
 
 interface RememberingLookup extends LidarrAlbumLookup {
@@ -106,17 +107,22 @@ const toResolvedTrack = (
  * Resolves playlist tracks to the Lidarr release each would be requested as, in the given mode.
  *
  * Each track is searched by its first artist, and by its ISRC through one batched MusicBrainz lookup before
- * falling back to a text search. Songs are resolved a few at a time and share Lidarr searches for the same
+ * falling back to a text search, and last by a MusicBrainz recording search for artists Lidarr's text search
+ * has not indexed. Songs are resolved a few at a time and share Lidarr searches for the same
  * term. A song that fails carries its error without failing the others. Results keep the order of `tracks`.
  */
 export const resolveTracks = async (
-  { lidarr, lookupIsrcs = lookupReleaseGroupsByIsrcs }: ResolveTracksDependencies,
+  {
+    lidarr,
+    lookupIsrcs = lookupReleaseGroupsByIsrcs,
+    searchRecordings = searchReleaseGroupsByRecording,
+  }: ResolveTracksDependencies,
   tracks: StoredTrack[],
   mode: ReleaseMode,
 ): Promise<ResolvedTrack[]> => {
   const songs = tracks.map((track) => toSong(track, mode))
   const lookup = rememberingLookup(lidarr)
-  const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs) }
+  const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs), searchRecordings }
 
   return mapWithConcurrency(songs, RESOLVE_CONCURRENCY, async (song) =>
     toResolvedTrack(await resolveSong(song, dependencies), lookup),

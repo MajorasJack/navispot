@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import { resolveTracks } from './resolve-tracks'
@@ -43,7 +43,13 @@ const groupFor = (album: LidarrAlbum): MbReleaseGroup => ({
   firstReleaseDate: album.releaseDate,
 })
 
+const noRecordings = vi.fn().mockResolvedValue([])
+
 describe('resolveTracks', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('maps a release found by ISRC that Lidarr holds in full', async () => {
     const isrc = randomIsrc()
     const track = buildTrack(Math.floor(Math.random() * 100), { isrc })
@@ -57,7 +63,7 @@ describe('resolveTracks', () => {
     const lookupAlbums = vi.fn().mockResolvedValue([album])
     const lookupIsrcs = vi.fn().mockResolvedValue(new Map([[isrc, [groupFor(album)]]]))
 
-    const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs }, [track], 'full-release')
+    const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs, searchRecordings: noRecordings }, [track], 'full-release')
 
     expect(lookupIsrcs).toHaveBeenCalledWith([isrc])
     expect(lookupAlbums).toHaveBeenCalledWith(`lidarr:${album.foreignAlbumId}`)
@@ -89,7 +95,7 @@ describe('resolveTracks', () => {
     })
 
     const [result] = await resolveTracks(
-      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) }, lookupIsrcs: vi.fn() },
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
       [track],
       'full-release',
     )
@@ -103,7 +109,7 @@ describe('resolveTracks', () => {
     const lookupIsrcs = vi.fn()
 
     const [result] = await resolveTracks(
-      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) }, lookupIsrcs },
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) }, lookupIsrcs, searchRecordings: noRecordings },
       [track],
       'full-release',
     )
@@ -120,7 +126,7 @@ describe('resolveTracks', () => {
     const track = buildTrack(0)
     const lookupAlbums = vi.fn().mockResolvedValue([])
 
-    await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn() }, [track], 'full-release')
+    await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, [track], 'full-release')
 
     expect(lookupAlbums).toHaveBeenCalledWith(`${track.artists[0]} ${track.album}`)
     expect(lookupAlbums.mock.calls.flat().join(' ')).not.toContain(track.artists[1])
@@ -130,7 +136,7 @@ describe('resolveTracks', () => {
     const track = buildTrack(0)
 
     const results = await resolveTracks(
-      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs: vi.fn() },
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
       [track],
       'full-release',
     )
@@ -149,7 +155,7 @@ describe('resolveTracks', () => {
     )
 
     const results = await resolveTracks(
-      { lidarr: { lookupAlbums }, lookupIsrcs: vi.fn() },
+      { lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
       [failingTrack, resolvingTrack],
       'full-release',
     )
@@ -171,7 +177,7 @@ describe('resolveTracks', () => {
       })
       .mockResolvedValue([album])
 
-    const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn() }, tracks, 'full-release')
+    const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, tracks, 'full-release')
 
     expect(results.at(-1)).toMatchObject({ foundBy: 'text', release: { foreignAlbumId: album.foreignAlbumId }, error: null })
   })
@@ -180,7 +186,7 @@ describe('resolveTracks', () => {
     const tracks = [buildTrack(7), buildTrack(2), buildTrack(5)]
 
     const results = await resolveTracks(
-      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs: vi.fn() },
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
       tracks,
       'full-release',
     )
@@ -193,11 +199,47 @@ describe('resolveTracks', () => {
     const album = albumFor(track)
 
     const [result] = await resolveTracks(
-      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) }, lookupIsrcs: vi.fn() },
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
       [track],
       'single',
     )
 
     expect(result).toMatchObject({ fellBackToAlbum: true, release: { foreignAlbumId: album.foreignAlbumId } })
+  })
+
+  it('falls back to the MusicBrainz recording search and reports the release as found by text', async () => {
+    const track = buildTrack(Math.floor(Math.random() * 100))
+    const album = albumFor(track, { albumType: 'EP' })
+    const lookupAlbums = vi.fn(async (term: string) => (term === `lidarr:${album.foreignAlbumId}` ? [album] : []))
+    const searchRecordings = vi.fn().mockResolvedValue([{ ...groupFor(album), primaryType: 'EP' }])
+
+    const [result] = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings }, [track], 'full-release')
+
+    expect(searchRecordings).toHaveBeenCalledWith(track.artists[0], track.title)
+    expect(result).toMatchObject({ foundBy: 'text', error: null, release: { foreignAlbumId: album.foreignAlbumId } })
+  })
+
+  it('searches MusicBrainz recordings by default', async () => {
+    const track = buildTrack(Math.floor(Math.random() * 100))
+    const album = albumFor(track, { albumType: 'EP' })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          recordings: [
+            {
+              title: track.title,
+              'artist-credit': [{ name: track.artists[0], joinphrase: '' }],
+              releases: [{ 'release-group': { id: album.foreignAlbumId, title: album.title, 'primary-type': 'EP' } }],
+            },
+          ],
+        }),
+      ),
+    )
+    const lookupAlbums = vi.fn(async (term: string) => (term === `lidarr:${album.foreignAlbumId}` ? [album] : []))
+
+    const [result] = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn() }, [track], 'full-release')
+
+    expect(result.release?.foreignAlbumId).toBe(album.foreignAlbumId)
   })
 })
