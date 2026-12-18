@@ -6,6 +6,7 @@ import {
   NavidromeSearchResponse,
 } from '../../types/navidrome';
 import { stripTitleSuffix } from '@/lib/matching/fuzzy';
+import { toStoreTimestamp } from '@/lib/self-hosted/store/time';
 
 type NativeQueryParams = Record<string, string | number | string[] | undefined>;
 
@@ -563,6 +564,23 @@ export class NavidromeApiClient {
     }
 
     return availableSongIds;
+  }
+
+  /**
+   * Returns when Navidrome last finished scanning its libraries, as a store timestamp, or null when no
+   * library has been scanned. With several libraries the latest scan wins.
+   *
+   * @throws when the request fails
+   */
+  async getLastLibraryScanAt(signal?: AbortSignal): Promise<string | null> {
+    const libraries = await this._makeNativeRequest<Array<{ lastScanAt?: string | null }>>('/api/library', {}, signal);
+    const scanTimes = libraries
+      .map((library) => library.lastScanAt)
+      .filter((lastScanAt): lastScanAt is string => typeof lastScanAt === 'string' && !lastScanAt.startsWith('0001-01-01'))
+      .map((lastScanAt) => toStoreTimestamp(lastScanAt))
+      .sort();
+
+    return scanTimes.at(-1) ?? null;
   }
 
   async getAllSongsByArtist(artistId: string): Promise<NavidromeNativeSong[]> {
