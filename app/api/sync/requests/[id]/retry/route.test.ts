@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequests } from '@/lib/self-hosted/lidarr/request-store';
 import { openDatabase } from '@/lib/self-hosted/store/database';
 import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
+import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store';
 import type { ReleaseRequestState } from '@/lib/self-hosted/sync/types';
 
 const { authoriseSelfHostedRequest } = vi.hoisted(() => ({ authoriseSelfHostedRequest: vi.fn() }));
@@ -31,11 +32,34 @@ const authorise = (lidarr: unknown): void => {
 };
 
 const storeRequest = (state: ReleaseRequestState): number => {
+  const spotifyPlaylistId = randomText('playlist');
+  saveSnapshot(
+    database,
+    {
+      spotifyPlaylistId,
+      name: randomText('name'),
+      spotifySnapshotId: randomText('snapshot'),
+      isPublic: false,
+      tracks: [
+        {
+          trackKey: randomText('key'),
+          spotifyTrackId: randomText('track'),
+          title: randomText('title'),
+          artists: [randomText('artist')],
+          album: randomText('album'),
+          durationMs: Math.floor(Math.random() * 400_000),
+          isrc: null,
+        },
+      ],
+    },
+    CREATED_AT
+  );
+  recordTrackOutcomes(database, spotifyPlaylistId, CREATED_AT, [{ position: 0, state: 'not-found', navidromeSongId: null }], CREATED_AT);
   const {
     requestIds: [requestId],
   } = createRequests(
     database,
-    randomText('playlist'),
+    spotifyPlaylistId,
     [
       {
         position: 0,

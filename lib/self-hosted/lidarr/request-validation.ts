@@ -17,6 +17,16 @@ const RELEASE_MODES: readonly unknown[] = ['full-release', 'single'] satisfies R
 
 const REQUEST_ID_PATTERN = /^[1-9]\d*$/
 
+const MAX_ID_LENGTH = 200
+
+const MAX_NAME_LENGTH = 500
+
+const ITEM_LENGTH_LIMITS: readonly [keyof RequestItem, number][] = [
+  ['foreignAlbumId', MAX_ID_LENGTH],
+  ['albumTitle', MAX_NAME_LENGTH],
+  ['artistName', MAX_NAME_LENGTH],
+]
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -26,8 +36,8 @@ const isPosition = (value: unknown): value is number => Number.isInteger(value) 
 
 const isReleaseMode = (value: unknown): value is ReleaseMode => RELEASE_MODES.includes(value)
 
-const parseItem = (value: unknown): RequestItem | null => {
-  if (!isRecord(value)) return null
+const parseItem = (value: unknown, index: number): RequestItem | string => {
+  if (!isRecord(value)) return `Item ${index} is invalid`
 
   const { position, foreignAlbumId, albumTitle, artistName, mode } = value
   const isValid =
@@ -36,22 +46,35 @@ const parseItem = (value: unknown): RequestItem | null => {
     isNonEmptyString(albumTitle) &&
     isNonEmptyString(artistName) &&
     isReleaseMode(mode)
+  if (!isValid) return `Item ${index} is invalid`
 
-  return isValid ? { position, foreignAlbumId, albumTitle, artistName, mode } : null
+  const item = { position, foreignAlbumId, albumTitle, artistName, mode }
+  const overLimit = ITEM_LENGTH_LIMITS.find(([field, limit]) => String(item[field]).length > limit)
+
+  return overLimit ? `Item ${index}: ${overLimit[0]} must be at most ${overLimit[1]} characters` : item
+}
+
+const playlistIdProblem = (body: unknown): string | null => {
+  if (!isRecord(body) || !isNonEmptyString(body.spotifyPlaylistId)) return 'spotifyPlaylistId is required'
+  if (body.spotifyPlaylistId.length > MAX_ID_LENGTH) {
+    return `spotifyPlaylistId must be at most ${MAX_ID_LENGTH} characters`
+  }
+
+  return null
 }
 
 /**
  * Validates an untrusted body asking to resolve a playlist's missing songs to Lidarr releases.
  *
  * Returns the playlist id, the positions with repeats dropped and the release mode, or the first problem
- * found as a message safe to return to the browser. At most `MAX_RESOLVE_POSITIONS` positions are allowed.
+ * found as a message safe to return to the browser. At most `MAX_RESOLVE_POSITIONS` positions are allowed,
+ * and the playlist id is at most 200 characters.
  */
 export const parseResolveBody = (body: unknown): ResolveBodyParseResult => {
-  if (!isRecord(body) || !isNonEmptyString(body.spotifyPlaylistId)) {
-    return { ok: false, error: 'spotifyPlaylistId is required' }
-  }
+  const playlistError = playlistIdProblem(body)
+  if (playlistError !== null) return { ok: false, error: playlistError }
 
-  const { spotifyPlaylistId, positions, mode } = body
+  const { spotifyPlaylistId, positions, mode } = body as { spotifyPlaylistId: string; positions: unknown; mode: unknown }
 
   if (!isReleaseMode(mode)) return { ok: false, error: 'mode must be full-release or single' }
   if (!Array.isArray(positions) || !positions.every(isPosition)) {
@@ -68,14 +91,14 @@ export const parseResolveBody = (body: unknown): ResolveBodyParseResult => {
  * Validates an untrusted body confirming release requests for a playlist's missing songs.
  *
  * Returns the playlist id and new items built only from the known fields, or the first problem found as a
- * message safe to return to the browser. At most `MAX_REQUEST_ITEMS` items are allowed.
+ * message safe to return to the browser. At most `MAX_REQUEST_ITEMS` items are allowed; ids are at most 200
+ * characters and album titles and artist names at most 500.
  */
 export const parseRequestBody = (body: unknown): RequestBodyParseResult => {
-  if (!isRecord(body) || !isNonEmptyString(body.spotifyPlaylistId)) {
-    return { ok: false, error: 'spotifyPlaylistId is required' }
-  }
+  const playlistError = playlistIdProblem(body)
+  if (playlistError !== null) return { ok: false, error: playlistError }
 
-  const { spotifyPlaylistId, items } = body
+  const { spotifyPlaylistId, items } = body as { spotifyPlaylistId: string; items: unknown }
 
   if (!Array.isArray(items)) return { ok: false, error: 'items must be a list' }
   if (items.length > MAX_REQUEST_ITEMS) {
@@ -83,8 +106,8 @@ export const parseRequestBody = (body: unknown): RequestBodyParseResult => {
   }
 
   const parsedItems = items.map(parseItem)
-  const invalidIndex = parsedItems.indexOf(null)
-  if (invalidIndex !== -1) return { ok: false, error: `Item ${invalidIndex} is invalid` }
+  const itemError = parsedItems.find((parsed) => typeof parsed === 'string')
+  if (itemError !== undefined) return { ok: false, error: itemError }
 
   return { ok: true, spotifyPlaylistId, items: parsedItems as RequestItem[] }
 }

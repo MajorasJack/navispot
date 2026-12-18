@@ -164,6 +164,22 @@ describe('/api/sync/resolve', () => {
     });
   });
 
+  it('treats a song that was never matched as not missing', async () => {
+    const spotifyPlaylistId = randomText('playlist');
+    saveSnapshot(
+      database,
+      { spotifyPlaylistId, name: randomText('name'), spotifySnapshotId: randomText('snapshot'), isPublic: false, tracks: [buildTrack()] },
+      SAVED_AT
+    );
+
+    const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }));
+
+    expect(await response.json()).toEqual({
+      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing' }],
+    });
+    expect(lookupAlbums).not.toHaveBeenCalled();
+  });
+
   it('redacts secrets from per-song errors', async () => {
     const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
     vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([

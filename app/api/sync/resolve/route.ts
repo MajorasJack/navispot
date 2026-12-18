@@ -20,8 +20,8 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
 /**
  * Resolves a synced playlist's missing songs to the Lidarr releases they would be requested as.
  *
- * Only songs in the `not-found` or `unavailable` state are resolved; other positions come back with an
- * error saying the song is not missing or not in the playlist. Answers 200 with `{ results }` in the order
+ * Only songs that were matched at least once and are `not-found` or `unavailable` are resolved; other
+ * positions come back with an error saying the song is not missing or not in the playlist. Answers 200 with `{ results }` in the order
  * the positions were given, 400 for an invalid body or more than 20 positions, 404 when the playlist is not
  * synced, and 409 when Lidarr is not configured. A Lidarr failure is a per-song error, redacted. The store
  * and resolver modules are loaded only once the request is authorised.
@@ -51,7 +51,7 @@ export const POST = async (request: Request): Promise<Response> => {
   const tracksByPosition = new Map(playlist.tracks.map((track) => [track.position, track]));
   const missingTracks = positions.flatMap((position) => {
     const track = tracksByPosition.get(position);
-    return track && MISSING_STATES.includes(track.state) ? [track] : [];
+    return track && track.lastMatchedAt !== null && MISSING_STATES.includes(track.state) ? [track] : [];
   });
   const resolvedByPosition = new Map(
     (await resolveTracks({ lidarr: selfHostedRuntime.lidarr }, missingTracks, mode)).map((result) => [result.position, result])

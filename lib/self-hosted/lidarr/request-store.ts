@@ -186,11 +186,12 @@ const findOrCreateRequest = (database: DatabaseSync, item: RequestItem, createdA
 /**
  * Requests the releases for missing playlist tracks and links each track to its request.
  *
- * One request is kept per release (`foreignAlbumId`) and shared by every playlist that wants it. A new
- * request starts `queued` and due at `now`; an existing request that failed, gave up or was not found
- * is reset to `queued`, while one in any other state is left alone. Each item's track is linked and
- * set to `wanted` only when it is currently `not-found` or `unavailable`; other items are skipped.
- * Returns the distinct request ids and how many tracks were linked.
+ * One request is kept per release (`foreignAlbumId`) and shared by every playlist that wants it. An item's
+ * track is eligible only when it exists, was matched at least once and is currently `not-found` or
+ * `unavailable`. A release is requested only when at least one of its items is eligible: a new request
+ * starts `queued` and due at `now`; an existing request that failed, gave up or was not found is reset to
+ * `queued`, while one in any other state is left alone. Eligible tracks are linked and set to `wanted`.
+ * Returns the distinct ids of the requests that linked a track, and how many tracks were linked.
  */
 export const createRequests = (
   database: DatabaseSync,
@@ -199,22 +200,32 @@ export const createRequests = (
   now: string,
 ): CreatedRequests => {
   const createdAt = toStoreTimestamp(now)
+  const eligibleTrackGuard = `spotify_playlist_id = :spotifyPlaylistId AND position = :position
+    AND state IN (${quotedList(LINKABLE_TRACK_STATES)}) AND last_matched_at IS NOT NULL`
+  const itemsByAlbum = items.reduce((grouped, item) => {
+    grouped.set(item.foreignAlbumId, [...(grouped.get(item.foreignAlbumId) ?? []), item])
+    return grouped
+  }, new Map<string, RequestItem[]>())
 
   return runInTransaction(database, () => {
+    const findEligibleTrack = database.prepare(`SELECT 1 FROM playlist_tracks WHERE ${eligibleTrackGuard}`)
     const linkTrack = database.prepare(
-      `UPDATE playlist_tracks SET state = 'wanted', release_request_id = :requestId
-       WHERE spotify_playlist_id = :spotifyPlaylistId AND position = :position
-         AND state IN (${quotedList(LINKABLE_TRACK_STATES)})`,
+      `UPDATE playlist_tracks SET state = 'wanted', release_request_id = :requestId WHERE ${eligibleTrackGuard}`,
     )
 
-    return items.reduce<CreatedRequests>(
-      ({ requestIds, linkedTracks }, item) => {
-        const requestId = findOrCreateRequest(database, item, createdAt)
-        const { changes } = linkTrack.run({ requestId, spotifyPlaylistId, position: item.position })
-        return {
-          requestIds: requestIds.includes(requestId) ? requestIds : [...requestIds, requestId],
-          linkedTracks: linkedTracks + Number(changes),
-        }
+    return [...itemsByAlbum.values()].reduce<CreatedRequests>(
+      ({ requestIds, linkedTracks }, albumItems) => {
+        const eligibleItems = albumItems.filter(
+          ({ position }) => findEligibleTrack.get({ spotifyPlaylistId, position }) !== undefined,
+        )
+        if (eligibleItems.length === 0) return { requestIds, linkedTracks }
+
+        const requestId = findOrCreateRequest(database, eligibleItems[0], createdAt)
+        const linked = eligibleItems.reduce(
+          (count, { position }) => count + Number(linkTrack.run({ requestId, spotifyPlaylistId, position }).changes),
+          0,
+        )
+        return { requestIds: [...requestIds, requestId], linkedTracks: linkedTracks + linked }
       },
       { requestIds: [], linkedTracks: 0 },
     )

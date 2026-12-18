@@ -51,7 +51,7 @@ const rememberingLookup = (lidarr: Pick<LidarrClient, 'lookupAlbums'>): Remember
 
   return {
     lookupAlbums: (term: string): Promise<LidarrAlbum[]> => {
-      const pending = searches.get(term) ?? search(term)
+      const pending = searches.get(term) ?? Promise.resolve().then(() => search(term))
       searches.set(term, pending)
       return pending
     },

@@ -35,13 +35,14 @@ describe('parseResolveBody', () => {
   })
 
   it.each([
-    [null, 'spotifyPlaylistId is required'],
-    [{ positions: [1], mode: 'single' }, 'spotifyPlaylistId is required'],
-    [{ spotifyPlaylistId: 'playlist', positions: [1], mode: 'album' }, 'mode must be full-release or single'],
-    [{ spotifyPlaylistId: 'playlist', positions: 'all', mode: 'single' }, 'positions must be a list of track positions'],
-    [{ spotifyPlaylistId: 'playlist', positions: [1, -1], mode: 'single' }, 'positions must be a list of track positions'],
-    [{ spotifyPlaylistId: 'playlist', positions: [1.5], mode: 'single' }, 'positions must be a list of track positions'],
-  ])('refuses %j', (body, error) => {
+    ['spotifyPlaylistId is required', null],
+    ['spotifyPlaylistId is required', { positions: [1], mode: 'single' }],
+    ['mode must be full-release or single', { spotifyPlaylistId: 'playlist', positions: [1], mode: 'album' }],
+    ['positions must be a list of track positions', { spotifyPlaylistId: 'playlist', positions: 'all', mode: 'single' }],
+    ['positions must be a list of track positions', { spotifyPlaylistId: 'playlist', positions: [1, -1], mode: 'single' }],
+    ['positions must be a list of track positions', { spotifyPlaylistId: 'playlist', positions: [1.5], mode: 'single' }],
+    ['spotifyPlaylistId must be at most 200 characters', { spotifyPlaylistId: 'p'.repeat(201), positions: [1], mode: 'single' }],
+  ])('refuses body %# with "%s"', (error, body) => {
     expect(parseResolveBody(body)).toEqual({ ok: false, error })
   })
 
@@ -68,15 +69,25 @@ describe('parseRequestBody', () => {
   })
 
   it.each([
-    [{ items: [] }, 'spotifyPlaylistId is required'],
-    [{ spotifyPlaylistId: 'playlist', items: {} }, 'items must be a list'],
-    [{ spotifyPlaylistId: 'playlist', items: [buildItem(), buildItem({ mode: 'album' })] }, 'Item 1 is invalid'],
-    [{ spotifyPlaylistId: 'playlist', items: [buildItem({ position: -1 })] }, 'Item 0 is invalid'],
-    [{ spotifyPlaylistId: 'playlist', items: [buildItem({ foreignAlbumId: '' })] }, 'Item 0 is invalid'],
-    [{ spotifyPlaylistId: 'playlist', items: [buildItem({ albumTitle: 7 })] }, 'Item 0 is invalid'],
-    [{ spotifyPlaylistId: 'playlist', items: [buildItem({ artistName: null })] }, 'Item 0 is invalid'],
-  ])('refuses %j', (body, error) => {
+    ['spotifyPlaylistId is required', { items: [] }],
+    ['items must be a list', { spotifyPlaylistId: 'playlist', items: {} }],
+    ['Item 1 is invalid', { spotifyPlaylistId: 'playlist', items: [buildItem(), buildItem({ mode: 'album' })] }],
+    ['Item 0 is invalid', { spotifyPlaylistId: 'playlist', items: [buildItem({ position: -1 })] }],
+    ['Item 0 is invalid', { spotifyPlaylistId: 'playlist', items: [buildItem({ foreignAlbumId: '' })] }],
+    ['Item 0 is invalid', { spotifyPlaylistId: 'playlist', items: [buildItem({ albumTitle: 7 })] }],
+    ['Item 0 is invalid', { spotifyPlaylistId: 'playlist', items: [buildItem({ artistName: null })] }],
+    ['spotifyPlaylistId must be at most 200 characters', { spotifyPlaylistId: 'p'.repeat(201), items: [] }],
+    ['Item 0: foreignAlbumId must be at most 200 characters', { spotifyPlaylistId: 'playlist', items: [buildItem({ foreignAlbumId: 'a'.repeat(201) })] }],
+    ['Item 0: albumTitle must be at most 500 characters', { spotifyPlaylistId: 'playlist', items: [buildItem({ albumTitle: 't'.repeat(501) })] }],
+    ['Item 0: artistName must be at most 500 characters', { spotifyPlaylistId: 'playlist', items: [buildItem({ artistName: 'n'.repeat(501) })] }],
+  ])('refuses body %# with "%s"', (error, body) => {
     expect(parseRequestBody(body)).toEqual({ ok: false, error })
+  })
+
+  it('accepts fields at their length limits', () => {
+    const item = buildItem({ foreignAlbumId: 'a'.repeat(200), albumTitle: 't'.repeat(500), artistName: 'n'.repeat(500) })
+
+    expect(parseRequestBody({ spotifyPlaylistId: 'p'.repeat(200), items: [item] }).ok).toBe(true)
   })
 
   it(`refuses more than ${MAX_REQUEST_ITEMS} items`, () => {

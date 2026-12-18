@@ -160,6 +160,22 @@ describe('resolveTracks', () => {
     ])
   })
 
+  it('searches again after a search that failed straight away', async () => {
+    const sharedTrack = buildTrack(0)
+    const tracks = Array.from({ length: 5 }, (_, position) => ({ ...sharedTrack, position }))
+    const album = albumFor(sharedTrack)
+    const lookupAlbums = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new LidarrError('unreachable', 'Lidarr could not be reached')
+      })
+      .mockResolvedValue([album])
+
+    const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn() }, tracks, 'full-release')
+
+    expect(results.at(-1)).toMatchObject({ foundBy: 'text', release: { foreignAlbumId: album.foreignAlbumId }, error: null })
+  })
+
   it('returns the results in the order of the tracks given', async () => {
     const tracks = [buildTrack(7), buildTrack(2), buildTrack(5)]
 

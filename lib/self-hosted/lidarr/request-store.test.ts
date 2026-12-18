@@ -101,6 +101,25 @@ describe('request store', () => {
     database.prepare('UPDATE release_requests SET state = ?, attempts = ? WHERE id = ?').run(state, attempts, id)
   }
 
+  const countRequestRows = (): number =>
+    (database.prepare('SELECT COUNT(*) AS total FROM release_requests').get() as { total: number }).total
+
+  const savePendingPlaylist = (): string => {
+    const spotifyPlaylistId = randomText('playlist')
+    saveSnapshot(
+      database,
+      {
+        spotifyPlaylistId,
+        name: randomText('name'),
+        spotifySnapshotId: randomText('snapshot'),
+        isPublic: false,
+        tracks: [buildTrack()],
+      },
+      SAVED_AT,
+    )
+    return spotifyPlaylistId
+  }
+
   const createSingleRequest = (nextCheckAt = NOW): number => {
     const spotifyPlaylistId = savePlaylist(['not-found'])
     const [requestId] = createRequests(database, spotifyPlaylistId, [buildItem(0)], nextCheckAt).requestIds
@@ -199,6 +218,53 @@ describe('request store', () => {
       expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'matched', release_request_id: null })
     })
 
+    it('creates no request for an album whose only item is a matched track', () => {
+      const spotifyPlaylistId = savePlaylist(['matched'])
+
+      const { requestIds } = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW)
+
+      expect(requestIds).toEqual([])
+      expect(countRequestRows()).toBe(0)
+    })
+
+    it('neither links nor requests a track that was never matched', () => {
+      const spotifyPlaylistId = savePendingPlaylist()
+
+      const result = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW)
+
+      expect(result).toEqual({ requestIds: [], linkedTracks: 0 })
+      expect(countRequestRows()).toBe(0)
+      expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'not-found', release_request_id: null })
+    })
+
+    it('requests only the albums of a mixed batch that link a track', () => {
+      const spotifyPlaylistId = savePlaylist(['matched', 'not-found'])
+      const eligibleItem = buildItem(1)
+
+      const { requestIds } = createRequests(
+        database,
+        spotifyPlaylistId,
+        [buildItem(0), eligibleItem, buildItem(9)],
+        NOW,
+      )
+
+      expect(requestIds).toHaveLength(1)
+      expect(listRequests(database).map(({ foreignAlbumId }) => foreignAlbumId)).toEqual([eligibleItem.foreignAlbumId])
+    })
+
+    it('leaves a request that gave up alone when no item links a track', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['matched'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+      setRequestState(requestId, 'gave-up', 4)
+
+      const { requestIds } = createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], LATER)
+
+      expect(requestIds).toEqual([])
+      expect(readRequest(requestId)).toMatchObject({ state: 'gave-up', attempts: 4 })
+    })
+
     it('links an unavailable track again as wanted', () => {
       const spotifyPlaylistId = savePlaylist(['unavailable'])
 
@@ -211,9 +277,10 @@ describe('request store', () => {
     it('skips a position the playlist does not have', () => {
       const spotifyPlaylistId = savePlaylist(['not-found'])
 
-      const { linkedTracks } = createRequests(database, spotifyPlaylistId, [buildItem(5)], NOW)
+      const result = createRequests(database, spotifyPlaylistId, [buildItem(5)], NOW)
 
-      expect(linkedTracks).toBe(0)
+      expect(result).toEqual({ requestIds: [], linkedTracks: 0 })
+      expect(countRequestRows()).toBe(0)
     })
   })
 
