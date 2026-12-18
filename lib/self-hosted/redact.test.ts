@@ -32,6 +32,12 @@ describe('redactSecrets', () => {
     expect(redactSecrets(message, [])).toBe(message);
   });
 
+  it('redacts a longer secret that contains a shorter one without leaving part of it', () => {
+    const redacted = redactSecrets('password abc, api key abcdef', ['abc', 'abcdef']);
+
+    expect(redacted).toBe('password [redacted], api key [redacted]');
+  });
+
   it('ignores empty-string secrets', () => {
     const message = randomText('plain message');
 
