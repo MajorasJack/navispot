@@ -169,6 +169,16 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 - Enter the access code in **Settings → Self-hosted** to see the connection checks.
 - When the variables are only partly set or invalid, the mode stays off, the server logs a warning naming the variable at fault, and the same message is returned by `/api/self-hosted/status`.
 
+#### Exporting playlists on the server
+
+Once you have entered the access code, exporting a playlist hands it to the NaviSpot server instead of running it in your browser. You can close the tab straight away; the server finishes the job.
+
+- The server keeps a copy of each exported Spotify playlist. About every 30 seconds it matches any songs it has not checked yet against Navidrome, then writes the Navidrome playlist with the matched songs in Spotify order.
+- It recognises its own playlists by a note in the Navidrome playlist's comment, so exporting the same playlist again updates that playlist rather than creating a second one.
+- Songs that are not in Navidrome yet are left out for now. After every Navidrome library scan, the server checks those songs again and adds any that have arrived, keeping the Spotify order. Songs that have gone from Navidrome are taken out at the same time.
+- NaviSpot does not yet ask for missing songs to be downloaded. Until the Lidarr sync arrives, a missing song only appears once you add it to your library some other way and Navidrome scans it.
+- Liked Songs are still exported from the browser, as in hosted mode.
+
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
 
 The hosted demo is served over HTTPS, and browsers block plain-HTTP requests
