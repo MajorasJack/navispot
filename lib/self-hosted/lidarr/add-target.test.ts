@@ -33,6 +33,12 @@ describe('chooseAddTarget', () => {
     expect(target).toMatchObject({ rootFolderPath: '/archive' })
   })
 
+  it('matches the preferred root folder ignoring trailing slashes', () => {
+    const target = chooseAddTarget(buildOptions(), { ...noPreferences, rootFolder: '/archive/' }, 'full-release')
+
+    expect(target).toMatchObject({ rootFolderPath: '/archive' })
+  })
+
   it('uses the preferred quality profile by name', () => {
     const target = chooseAddTarget(buildOptions(), { ...noPreferences, qualityProfile: 'Lossless' }, 'full-release')
 

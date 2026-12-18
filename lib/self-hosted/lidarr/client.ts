@@ -65,6 +65,8 @@ interface RawMetadataProfile {
 }
 
 const REQUEST_TIMEOUT_MS = 10_000
+const TRANSIENT_LOOKUP_STATUSES = new Set([502, 504])
+const LOOKUP_RETRY_DELAY_MS = 1_000
 const QUEUE_PAGE_SIZE = 500
 const KNOWN_COMMAND_STATUSES = new Set<LidarrCommandStatus>(['queued', 'started', 'completed', 'failed'])
 
@@ -84,12 +86,78 @@ const toCommandStatus = (status: string): LidarrCommandStatus =>
 const allowsSingles = (profile: RawMetadataProfile): boolean =>
   (profile.primaryAlbumTypes ?? []).some((item) => item.allowed && item.albumType?.name === 'Single')
 
+const badResponse = (message = 'Lidarr returned an unexpected response'): LidarrError =>
+  new LidarrError('bad-response', message)
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const requireArray = <T>(value: unknown): T[] => {
+  if (!Array.isArray(value)) {
+    throw badResponse()
+  }
+
+  return value as T[]
+}
+
+const requireRecords = (value: unknown): Record<string, unknown>[] => {
+  const items = requireArray<unknown>(value)
+  if (!items.every(isRecord)) {
+    throw badResponse()
+  }
+
+  return items as Record<string, unknown>[]
+}
+
+const requireNumber = (value: unknown): number => {
+  if (typeof value !== 'number') {
+    throw badResponse()
+  }
+
+  return value
+}
+
+const requireString = (value: unknown): string => {
+  if (typeof value !== 'string') {
+    throw badResponse()
+  }
+
+  return value
+}
+
+const requireAlbum = (value: unknown): LidarrAlbum => {
+  if (!isRecord(value) || typeof value.title !== 'string' || !isRecord(value.artist)) {
+    throw badResponse()
+  }
+
+  return value as unknown as LidarrAlbum
+}
+
+const toValidTimestamp = (value: unknown): string => {
+  try {
+    return toStoreTimestamp(requireString(value))
+  } catch {
+    throw badResponse('Lidarr returned an invalid date')
+  }
+}
+
+const isTransientLookupFailure = (error: unknown): boolean =>
+  error instanceof LidarrError && error.status !== undefined && TRANSIENT_LOOKUP_STATUSES.has(error.status)
+
+const sleep = (durationMs: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, durationMs))
+
 /**
  * Creates the server-side Lidarr client. Every request carries the API key,
  * times out after ten seconds and honours an optional caller abort signal.
- * Failures are raised as `LidarrError` with a stable `kind`.
+ * Failures are raised as `LidarrError` with a stable `kind`, except an abort
+ * from the caller's signal, which is rethrown as an `AbortError`. Album lookups
+ * retry once on a transient 502 or 504. Unexpected response shapes are `bad-response`.
  */
-export const createLidarrClient = (config: { url: string; apiKey: string }): LidarrClient => {
+export const createLidarrClient = (
+  config: { url: string; apiKey: string },
+  { delay = sleep }: { delay?: (durationMs: number) => Promise<void> } = {},
+): LidarrClient => {
   const send = async (
     path: string,
     init: { method?: string; body?: unknown } = {},
@@ -107,6 +175,9 @@ export const createLidarrClient = (config: { url: string; apiKey: string }): Lid
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       cache: 'no-store',
     }).catch((): never => {
+      if (signal?.aborted) {
+        throw new DOMException('The Lidarr request was aborted', 'AbortError')
+      }
       throw new LidarrError('unreachable', 'Lidarr could not be reached')
     })
 
@@ -133,13 +204,27 @@ export const createLidarrClient = (config: { url: string; apiKey: string }): Lid
   ): Promise<T> => readJson<T>(await send(path, { method, body }, signal))
 
   return {
-    lookupAlbums: (term, signal) =>
-      getJson<LidarrAlbum[]>(`/album/lookup?term=${encodeURIComponent(term)}`, signal),
+    lookupAlbums: async (term, signal): Promise<LidarrAlbum[]> => {
+      const lookup = async (): Promise<LidarrAlbum[]> =>
+        requireArray<LidarrAlbum>(await getJson<unknown>(`/album/lookup?term=${encodeURIComponent(term)}`, signal))
 
-    getAlbum: (albumId, signal) => getJson<LidarrAlbum>(`/album/${albumId}`, signal),
+      try {
+        return await lookup()
+      } catch (error) {
+        if (!isTransientLookupFailure(error)) {
+          throw error
+        }
+        await delay(LOOKUP_RETRY_DELAY_MS)
 
-    addAlbum: (album, target, signal) =>
-      sendJson<LidarrAlbum>(
+        return lookup()
+      }
+    },
+
+    getAlbum: async (albumId, signal): Promise<LidarrAlbum> =>
+      requireAlbum(await getJson<unknown>(`/album/${albumId}`, signal)),
+
+    addAlbum: async (album, target, signal): Promise<LidarrAlbum> =>
+      requireAlbum(await sendJson<unknown>(
         '/album',
         'POST',
         {
@@ -158,24 +243,29 @@ export const createLidarrClient = (config: { url: string; apiKey: string }): Lid
           },
         },
         signal,
-      ),
+      )),
 
     setArtistMonitored: async (artistId, signal): Promise<void> => {
-      await send('/artist/editor', { method: 'PUT', body: { artistIds: [artistId], monitored: true } }, signal)
+      const response = await send('/artist/editor', { method: 'PUT', body: { artistIds: [artistId], monitored: true } }, signal)
+      await response.body?.cancel()
     },
 
     setAlbumMonitored: async (albumId, signal): Promise<void> => {
-      await send('/album/monitor', { method: 'PUT', body: { albumIds: [albumId], monitored: true } }, signal)
+      const response = await send('/album/monitor', { method: 'PUT', body: { albumIds: [albumId], monitored: true } }, signal)
+      await response.body?.cancel()
     },
 
-    searchAlbum: async (albumId, signal): Promise<number> =>
-      (await sendJson<{ id: number }>('/command', 'POST', { name: 'AlbumSearch', albumIds: [albumId] }, signal)).id,
+    searchAlbum: async (albumId, signal): Promise<number> => {
+      const command = await sendJson<unknown>('/command', 'POST', { name: 'AlbumSearch', albumIds: [albumId] }, signal)
+
+      return requireNumber(isRecord(command) ? command.id : undefined)
+    },
 
     getCommandStatus: async (commandId, signal): Promise<LidarrCommandStatus | null> => {
       try {
-        const command = await getJson<{ status: string }>(`/command/${commandId}`, signal)
+        const command = await getJson<unknown>(`/command/${commandId}`, signal)
 
-        return toCommandStatus(command.status)
+        return toCommandStatus(requireString(isRecord(command) ? command.status : undefined))
       } catch (error) {
         if (error instanceof LidarrError && error.kind === 'not-found') {
           return null
@@ -185,45 +275,45 @@ export const createLidarrClient = (config: { url: string; apiKey: string }): Lid
     },
 
     getQueue: async (signal): Promise<LidarrQueueItem[]> => {
-      const { records } = await getJson<{ records: RawQueueRecord[] }>(
-        `/queue?page=1&pageSize=${QUEUE_PAGE_SIZE}`,
-        signal,
-      )
+      const body = await getJson<unknown>(`/queue?page=1&pageSize=${QUEUE_PAGE_SIZE}`, signal)
+      const records = requireRecords(isRecord(body) ? body.records : undefined) as unknown as RawQueueRecord[]
 
       return records.map((record) => ({
-        albumId: record.albumId,
+        albumId: requireNumber(record.albumId),
         trackedDownloadState: record.trackedDownloadState ?? '',
         statusMessage: record.statusMessages?.[0]?.messages?.[0] ?? record.errorMessage ?? null,
       }))
     },
 
     getHistorySince: async (since, signal): Promise<LidarrHistoryEvent[]> => {
-      const records = await getJson<RawHistoryRecord[]>(
-        `/history/since?date=${encodeURIComponent(since)}`,
-        signal,
-      )
+      const records = requireRecords(
+        await getJson<unknown>(`/history/since?date=${encodeURIComponent(since)}`, signal),
+      ) as unknown as RawHistoryRecord[]
 
       return records.map((record) => ({
-        albumId: record.albumId,
-        eventType: record.eventType,
-        date: toStoreTimestamp(record.date),
+        albumId: requireNumber(record.albumId),
+        eventType: requireString(record.eventType),
+        date: toValidTimestamp(record.date),
         message: record.data?.message ?? null,
       }))
     },
 
     getAddOptions: async (signal): Promise<LidarrAddOptions> => {
       const [rootFolders, qualityProfiles, metadataProfiles] = await Promise.all([
-        getJson<{ path: string }[]>('/rootfolder', signal),
-        getJson<{ id: number; name: string }[]>('/qualityprofile', signal),
-        getJson<RawMetadataProfile[]>('/metadataprofile', signal),
+        getJson<unknown>('/rootfolder', signal),
+        getJson<unknown>('/qualityprofile', signal),
+        getJson<unknown>('/metadataprofile', signal),
       ])
+      const folders = requireRecords(rootFolders)
+      const qualities = requireRecords(qualityProfiles)
+      const metadata = requireRecords(metadataProfiles) as unknown as RawMetadataProfile[]
 
       return {
-        rootFolders: rootFolders.map(({ path }) => path),
-        qualityProfiles: qualityProfiles.map(({ id, name }) => ({ id, name })),
-        metadataProfiles: metadataProfiles.map((profile) => ({
-          id: profile.id,
-          name: profile.name,
+        rootFolders: folders.map(({ path }) => requireString(path)),
+        qualityProfiles: qualities.map(({ id, name }) => ({ id: requireNumber(id), name: requireString(name) })),
+        metadataProfiles: metadata.map((profile) => ({
+          id: requireNumber(profile.id),
+          name: requireString(profile.name),
           allowsSingles: allowsSingles(profile),
         })),
       }

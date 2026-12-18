@@ -4,6 +4,8 @@ import type { ReleaseMode } from './types'
 
 type MetadataProfile = LidarrAddOptions['metadataProfiles'][number]
 
+const withoutTrailingSlashes = (path: string): string => path.replace(/\/+$/, '')
+
 const missing = (kind: string, name: string): { error: string } => ({
   error: `Lidarr has no ${kind} called "${name}"`,
 })
@@ -24,7 +26,9 @@ export const chooseAddTarget = (
   }
 
   const rootFolderPath =
-    preferences.rootFolder === null ? options.rootFolders[0] : options.rootFolders.find((path) => path === preferences.rootFolder)
+    preferences.rootFolder === null ? options.rootFolders[0] : options.rootFolders.find(
+          (path) => withoutTrailingSlashes(path) === withoutTrailingSlashes(preferences.rootFolder ?? ''),
+        )
   if (rootFolderPath === undefined) {
     return missing('root folder', preferences.rootFolder ?? '')
   }

@@ -262,4 +262,108 @@ describe('createLidarrClient', () => {
 
     expect(callAt(fetchMock).init.signal?.aborted).toBe(true)
   })
+
+  it('retries an album lookup once after a 502', async () => {
+    const fetchMock = stubFetch(jsonResponse({}, 502), jsonResponse([album]))
+
+    const albums = await createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')
+
+    expect(albums).toEqual([album])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries an album lookup once after a 504', async () => {
+    stubFetch(jsonResponse({}, 504), jsonResponse([album]))
+
+    await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).resolves.toEqual([album])
+  })
+
+  it('gives up after two transient lookup failures', async () => {
+    const fetchMock = stubFetch(jsonResponse({}, 502), jsonResponse({}, 502))
+
+    await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).rejects.toMatchObject({
+      kind: 'bad-response',
+      status: 502,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry a lookup after a non-transient failure', async () => {
+    const fetchMock = stubFetch(jsonResponse({}, 500))
+
+    await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).rejects.toMatchObject({
+      kind: 'bad-response',
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a queue body without records as bad-response', async () => {
+    stubFetch(jsonResponse({}))
+
+    await expect(createLidarrClient(config).getQueue()).rejects.toMatchObject({ kind: 'bad-response' })
+  })
+
+  it('reports an invalid history date as bad-response', async () => {
+    stubFetch(jsonResponse([{ albumId: 1, eventType: 'grabbed', date: 'not a date' }]))
+
+    await expect(createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')).rejects.toMatchObject({
+      kind: 'bad-response',
+    })
+  })
+
+  it('reports a search command without a numeric id as bad-response', async () => {
+    stubFetch(jsonResponse({ id: 'abc' }))
+
+    await expect(createLidarrClient(config).searchAlbum(1)).rejects.toMatchObject({ kind: 'bad-response' })
+  })
+
+  it('reports an album that is not an object as bad-response', async () => {
+    stubFetch(jsonResponse([]))
+
+    await expect(createLidarrClient(config).getAlbum(1)).rejects.toMatchObject({ kind: 'bad-response' })
+  })
+
+  it('reports non-array add options as bad-response', async () => {
+    stubFetch(jsonResponse({}), jsonResponse([]), jsonResponse([]))
+
+    await expect(createLidarrClient(config).getAddOptions()).rejects.toMatchObject({ kind: 'bad-response' })
+  })
+
+  it('rethrows an abort from the caller instead of reporting unreachable', async () => {
+    const controller = new AbortController()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+        }),
+      ),
+    )
+
+    const pending = createLidarrClient(config).getQueue(controller.signal).catch((error: unknown) => error)
+    controller.abort()
+
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('reports a timeout as unreachable when the caller did not abort', async () => {
+    stubFetch(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
+
+    await expect(createLidarrClient(config).getQueue(new AbortController().signal)).rejects.toMatchObject({
+      kind: 'unreachable',
+    })
+  })
+
+  it('keeps the API key out of error messages', async () => {
+    stubFetch(jsonResponse({}, 401), new TypeError(`fetch failed ${config.url}`), jsonResponse({}, 500))
+    const client = createLidarrClient(config)
+
+    const failures = await Promise.all([
+      client.getQueue().then(() => new Error('resolved'), (error: Error) => error),
+      client.getQueue().then(() => new Error('resolved'), (error: Error) => error),
+      client.getQueue().then(() => new Error('resolved'), (error: Error) => error),
+    ])
+
+    expect(failures.map((failure) => failure.message).join(' ')).not.toContain(config.apiKey)
+  })
 })
