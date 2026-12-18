@@ -53,7 +53,11 @@ const SAVED_AT = '2026-12-18T09:00:00.000Z';
 const FIRST_TICK_AT = '2026-12-18T10:00:00.000Z';
 const LIBRARY_SCANNED_AT = '2026-12-18T10:30:00.000Z';
 const SECOND_TICK_AT = '2026-12-18T11:00:00.000Z';
+const RESAVED_AT = '2026-12-18T10:10:00.000Z';
 const NAVIDROME_PLAYLIST_ID = 'navidrome-playlist-1';
+
+const afterRetryDelay = (time: string): string =>
+  new Date(Date.parse(time) + RECONCILE_RETRY_AFTER_ERROR_MS).toISOString();
 
 const matchedSong = (position: number): MatchedTrack => ({
   position,
@@ -138,6 +142,7 @@ describe('reconcile', () => {
       expect(getSyncedPlaylist(database, spotifyPlaylistId)).toMatchObject({
         counts: { matched: 2, 'not-found': 1, pending: 0 },
         lastReconciledAt: FIRST_TICK_AT,
+        lastAttemptedAt: FIRST_TICK_AT,
         navidromePlaylistId: NAVIDROME_PLAYLIST_ID,
         lastError: null,
       });
@@ -263,7 +268,7 @@ describe('reconcile', () => {
       savePlaylist();
       matchWith(searchFailed(randomText('search failed')));
       await tick();
-      currentTime = new Date(Date.parse(FIRST_TICK_AT) + RECONCILE_RETRY_AFTER_ERROR_MS).toISOString();
+      currentTime = afterRetryDelay(FIRST_TICK_AT);
 
       await tick();
 
@@ -279,8 +284,75 @@ describe('reconcile', () => {
       await tick();
 
       expect(getSyncedPlaylist(database, spotifyPlaylistId)).toMatchObject({
-        lastReconciledAt: FIRST_TICK_AT,
+        lastReconciledAt: null,
+        lastAttemptedAt: FIRST_TICK_AT,
         lastError: `Navidrome: ${message}`,
+      });
+    });
+
+    it('retries a failed write once the retry delay has passed', async () => {
+      savePlaylist();
+      matchWith(matchedSong);
+      vi.mocked(writeSyncedPlaylist).mockRejectedValueOnce(new PlaylistWriteError(randomText('write failed')));
+      await tick();
+      currentTime = afterRetryDelay(FIRST_TICK_AT);
+
+      await tick();
+
+      expect(writeSyncedPlaylist).toHaveBeenCalledTimes(2);
+    });
+
+    it('clears the error when the retried write succeeds', async () => {
+      const { spotifyPlaylistId } = savePlaylist();
+      matchWith(matchedSong);
+      vi.mocked(writeSyncedPlaylist).mockRejectedValueOnce(new PlaylistWriteError(randomText('write failed')));
+      await tick();
+      currentTime = afterRetryDelay(FIRST_TICK_AT);
+
+      await tick();
+
+      expect(getSyncedPlaylist(database, spotifyPlaylistId)).toMatchObject({
+        lastReconciledAt: currentTime,
+        lastError: null,
+      });
+    });
+
+    it('re-matches the tracks not found after a scan when the failed re-match is retried', async () => {
+      await reconcileFirstThenScan();
+      matchWith(searchFailed(randomText('search failed')));
+      await tick();
+      currentTime = afterRetryDelay(SECOND_TICK_AT);
+      matchWith(matchedSong);
+
+      await tick();
+
+      expect(matchedPositions(2)).toEqual([1]);
+    });
+
+    it('checks the matched songs again when a failed check after a re-export is retried', async () => {
+      const snapshot = savePlaylist();
+      matchWith(matchedSong);
+      await tick();
+      saveSnapshot(database, snapshot, RESAVED_AT);
+      currentTime = SECOND_TICK_AT;
+      vi.mocked(verifyMatchedSongs).mockResolvedValueOnce('error');
+      await tick();
+      currentTime = afterRetryDelay(SECOND_TICK_AT);
+
+      await tick();
+
+      expect(verifyMatchedSongs).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the last reconcile time of a playlist whose later reconcile failed', async () => {
+      const { spotifyPlaylistId } = await reconcileFirstThenScan();
+      matchWith(searchFailed(randomText('search failed')));
+
+      await tick();
+
+      expect(getSyncedPlaylist(database, spotifyPlaylistId)).toMatchObject({
+        lastReconciledAt: FIRST_TICK_AT,
+        lastAttemptedAt: SECOND_TICK_AT,
       });
     });
 

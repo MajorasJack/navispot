@@ -24,6 +24,7 @@ export interface SyncedPlaylistSummary {
   navidromePlaylistId: string | null;
   snapshotAt: string;
   lastReconciledAt: string | null;
+  lastAttemptedAt: string | null;
   lastError: string | null;
   total: number;
   counts: Record<TrackState | 'pending', number>;

@@ -8,6 +8,7 @@ import {
   findDuePlaylistIds,
   getSyncedPlaylist,
   loadPlaylistForReconcile,
+  markReconcileFailed,
   markReconciled,
   recordTrackOutcomes,
   setNavidromePlaylistId,
@@ -152,7 +153,7 @@ const matchAndWrite = async (
  * rewrites the Navidrome playlist in Spotify order. Runs under the playlist's lock.
  *
  * Navidrome failures are recorded on the playlist as its last error, prefixed `Navidrome: ` and
- * redacted. When a newer snapshot is saved during the run, nothing from the run is recorded and
+ * redacted, without advancing its last reconcile time, so the retry covers the same work. When a newer snapshot is saved during the run, nothing from the run is recorded and
  * the playlist is left for the next tick.
  *
  * @throws AbortError when the signal is aborted, without marking the playlist reconciled
@@ -180,7 +181,8 @@ export const reconcilePlaylist = (
     }
 
     if (!isSnapshotCurrent()) return;
-    markReconciled(database, spotifyPlaylistId, now(), errorMessage === null ? null : toStoredError(errorMessage, secrets));
+    if (errorMessage === null) markReconciled(database, spotifyPlaylistId, now());
+    else markReconcileFailed(database, spotifyPlaylistId, now(), toStoredError(errorMessage, secrets));
   });
 
 /**

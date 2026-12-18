@@ -62,15 +62,15 @@ describe('openDatabase', () => {
     expect(row.user_version).toBe(MIGRATIONS.length)
   })
 
-  it('brings a new store to schema version 2', () => {
+  it('brings a new store to schema version 3', () => {
     const database = open(':memory:')
 
     const row = database.prepare('PRAGMA user_version').get() as { user_version: number }
 
-    expect(row.user_version).toBe(2)
+    expect(row.user_version).toBe(3)
   })
 
-  it('upgrades a version 1 store to version 2 and keeps its rows', () => {
+  it('upgrades a version 1 store to version 3 and keeps its rows', () => {
     const database = new DatabaseSync(':memory:')
     openDatabases.push(database)
     applyMigrations(database, MIGRATIONS.slice(0, 1))
@@ -84,9 +84,23 @@ describe('openDatabase', () => {
       .prepare('SELECT spotify_playlist_id, spotify_snapshot_id, last_error FROM synced_playlists')
       .get()
     const track = database.prepare('SELECT spotify_track_id, state, track_key, artists_json FROM playlist_tracks').get()
-    expect(version.user_version).toBe(2)
+    expect(version.user_version).toBe(3)
     expect({ ...playlist }).toEqual({ spotify_playlist_id: 'playlist-1', spotify_snapshot_id: '', last_error: null })
     expect({ ...track }).toEqual({ spotify_track_id: 'track-1', state: 'matched', track_key: '', artists_json: '[]' })
+  })
+
+  it('upgrades a version 2 store to version 3 with no attempt time on its playlists', () => {
+    const database = new DatabaseSync(':memory:')
+    openDatabases.push(database)
+    applyMigrations(database, MIGRATIONS.slice(0, 2))
+    insertPlaylist(database, 'playlist-1')
+
+    applyMigrations(database)
+
+    const version = database.prepare('PRAGMA user_version').get() as { user_version: number }
+    const playlist = database.prepare('SELECT spotify_playlist_id, last_attempted_at FROM synced_playlists').get()
+    expect(version.user_version).toBe(3)
+    expect({ ...playlist }).toEqual({ spotify_playlist_id: 'playlist-1', last_attempted_at: null })
   })
 
   it('does not re-run migrations when reopened', () => {

@@ -49,4 +49,7 @@ export const MIGRATIONS: readonly string[] = [
   CREATE UNIQUE INDEX idx_synced_playlists_navidrome_playlist_id
     ON synced_playlists (navidrome_playlist_id) WHERE navidrome_playlist_id IS NOT NULL;
   `,
+  `
+  ALTER TABLE synced_playlists ADD COLUMN last_attempted_at TEXT;
+  `,
 ]

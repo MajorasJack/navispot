@@ -42,6 +42,7 @@ interface PlaylistRow {
   is_public: number;
   snapshot_at: string;
   last_reconciled_at: string | null;
+  last_attempted_at: string | null;
   spotify_snapshot_id: string;
   last_error: string | null;
 }
@@ -69,7 +70,7 @@ interface CountRow {
 type CarriedMatch = Pick<TrackRow, 'state' | 'navidrome_song_id' | 'last_matched_at'>;
 
 const PLAYLIST_COLUMNS =
-  'spotify_playlist_id, name, navidrome_playlist_id, is_public, snapshot_at, last_reconciled_at, spotify_snapshot_id, last_error';
+  'spotify_playlist_id, name, navidrome_playlist_id, is_public, snapshot_at, last_reconciled_at, last_attempted_at, spotify_snapshot_id, last_error';
 
 const COUNT_SELECT = `
   SELECT spotify_playlist_id,
@@ -100,6 +101,7 @@ const toSummary = (playlist: PlaylistRow, countRows: CountRow[]): SyncedPlaylist
     navidromePlaylistId: playlist.navidrome_playlist_id,
     snapshotAt: playlist.snapshot_at,
     lastReconciledAt: playlist.last_reconciled_at,
+    lastAttemptedAt: playlist.last_attempted_at,
     lastError: playlist.last_error,
     total: countRows.reduce((sum, { total }) => sum + total, 0),
     counts,
@@ -325,28 +327,42 @@ export const setNavidromePlaylistId = (
 };
 
 /**
- * Records when a playlist was last reconciled and the error it ended with, if any.
+ * Records a successful reconcile: sets the last reconcile and attempt times to `reconciledAt` and
+ * clears the last error.
+ */
+export const markReconciled = (database: DatabaseSync, spotifyPlaylistId: string, reconciledAt: string): void => {
+  database
+    .prepare(
+      `UPDATE synced_playlists SET last_reconciled_at = :reconciledAt, last_attempted_at = :reconciledAt, last_error = NULL
+       WHERE spotify_playlist_id = :spotifyPlaylistId`
+    )
+    .run({ reconciledAt: toStoreTimestamp(reconciledAt), spotifyPlaylistId });
+};
+
+/**
+ * Records a failed reconcile: sets the last attempt time and error, leaving the last reconcile time
+ * unchanged so the retry covers the same work.
  *
  * `lastError` is stored as given: callers redact it with `redactSecrets` first.
  */
-export const markReconciled = (
+export const markReconcileFailed = (
   database: DatabaseSync,
   spotifyPlaylistId: string,
-  reconciledAt: string,
-  lastError: string | null
+  attemptedAt: string,
+  lastError: string
 ): void => {
   database
-    .prepare('UPDATE synced_playlists SET last_reconciled_at = ?, last_error = ? WHERE spotify_playlist_id = ?')
-    .run(toStoreTimestamp(reconciledAt), lastError, spotifyPlaylistId);
+    .prepare('UPDATE synced_playlists SET last_attempted_at = ?, last_error = ? WHERE spotify_playlist_id = ?')
+    .run(toStoreTimestamp(attemptedAt), lastError, spotifyPlaylistId);
 };
 
 /**
  * Returns the ids of the playlists due a reconcile, least recently reconciled first.
  *
- * A playlist is due when it has never been reconciled, its snapshot was saved after its last
- * reconcile, it has pending tracks, or the library was scanned after its last reconcile. A playlist
- * whose last reconcile ended with an error is not due until `retryAfterErrorMs` has passed since
- * that reconcile.
+ * A playlist is due when it has never been reconciled successfully, or since its last successful
+ * reconcile its snapshot was saved, a track was matched or the library was scanned, or it has
+ * pending tracks. A playlist whose last attempt ended with an error is not due until
+ * `retryAfterErrorMs` has passed since that attempt.
  */
 export const findDuePlaylistIds = (
   database: DatabaseSync,
@@ -356,14 +372,15 @@ export const findDuePlaylistIds = (
     database
       .prepare(
         `SELECT spotify_playlist_id FROM synced_playlists AS playlist
-         WHERE (playlist.last_error IS NULL OR playlist.last_reconciled_at IS NULL OR playlist.last_reconciled_at <= :retryAfter)
+         WHERE (playlist.last_error IS NULL OR playlist.last_attempted_at IS NULL OR playlist.last_attempted_at <= :retryAfter)
            AND (
              playlist.last_reconciled_at IS NULL
              OR playlist.snapshot_at > playlist.last_reconciled_at
              OR (:libraryScannedAt IS NOT NULL AND :libraryScannedAt > playlist.last_reconciled_at)
              OR EXISTS (
                SELECT 1 FROM playlist_tracks AS track
-               WHERE track.spotify_playlist_id = playlist.spotify_playlist_id AND track.last_matched_at IS NULL
+               WHERE track.spotify_playlist_id = playlist.spotify_playlist_id
+                 AND (track.last_matched_at IS NULL OR track.last_matched_at > playlist.last_reconciled_at)
              )
            )
          ORDER BY playlist.last_reconciled_at IS NOT NULL, playlist.last_reconciled_at, playlist.spotify_playlist_id`

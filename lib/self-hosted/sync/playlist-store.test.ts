@@ -7,6 +7,7 @@ import {
   getSyncedPlaylist,
   listSyncedPlaylists,
   loadPlaylistForReconcile,
+  markReconcileFailed,
   markReconciled,
   recordTrackOutcomes,
   saveSnapshot,
@@ -226,7 +227,7 @@ describe('playlist store', () => {
     it('sets the snapshot time and clears the last error when re-saved', () => {
       const snapshot = buildSnapshot([buildTrack()]);
       saveSnapshot(database, snapshot, FIRST_SAVE);
-      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT, randomText('error'));
+      markReconcileFailed(database, snapshot.spotifyPlaylistId, MATCHED_AT, randomText('error'));
 
       saveSnapshot(database, snapshot, SECOND_SAVE);
 
@@ -272,7 +273,7 @@ describe('playlist store', () => {
     it('does not rematch every track without a library scan time', () => {
       const snapshot = buildSnapshot([buildTrack()]);
       saveSnapshot(database, snapshot, FIRST_SAVE);
-      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT, null);
+      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT);
 
       expect(loadPlaylistForReconcile(database, snapshot.spotifyPlaylistId, null)?.rematchAll).toBe(false);
     });
@@ -328,11 +329,44 @@ describe('playlist store', () => {
     });
   });
 
+  describe('markReconciled', () => {
+    it('records the reconcile and attempt time and clears the last error', () => {
+      const snapshot = buildSnapshot([buildTrack()]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      markReconcileFailed(database, snapshot.spotifyPlaylistId, MATCHED_AT, randomText('error'));
+
+      markReconciled(database, snapshot.spotifyPlaylistId, SECOND_SAVE);
+
+      expect(getSyncedPlaylist(database, snapshot.spotifyPlaylistId)).toMatchObject({
+        lastReconciledAt: SECOND_SAVE,
+        lastAttemptedAt: SECOND_SAVE,
+        lastError: null,
+      });
+    });
+  });
+
+  describe('markReconcileFailed', () => {
+    it('records the attempt time and error and leaves the reconcile time unchanged', () => {
+      const snapshot = buildSnapshot([buildTrack()]);
+      const lastError = randomText('error');
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT);
+
+      markReconcileFailed(database, snapshot.spotifyPlaylistId, SECOND_SAVE, lastError);
+
+      expect(getSyncedPlaylist(database, snapshot.spotifyPlaylistId)).toMatchObject({
+        lastReconciledAt: MATCHED_AT,
+        lastAttemptedAt: SECOND_SAVE,
+        lastError,
+      });
+    });
+  });
+
   describe('findDuePlaylistIds', () => {
     const SCANNED_AT = '2026-12-03T10:00:00.000Z';
     const NOW = '2026-12-05T10:00:00.000Z';
 
-    const saveFullyMatched = (reconciledAt: string, lastError: string | null = null): string => {
+    const saveFullyMatched = (reconciledAt: string): string => {
       const snapshot = buildSnapshot([buildTrack()]);
       saveSnapshot(database, snapshot, FIRST_SAVE);
       recordTrackOutcomes(
@@ -342,14 +376,14 @@ describe('playlist store', () => {
         [{ position: 0, state: 'matched', navidromeSongId: randomText('song') }],
         MATCHED_AT
       );
-      markReconciled(database, snapshot.spotifyPlaylistId, reconciledAt, lastError);
+      markReconciled(database, snapshot.spotifyPlaylistId, reconciledAt);
       return snapshot.spotifyPlaylistId;
     };
 
-    const savePendingWithError = (reconciledAt: string): string => {
+    const savePendingWithError = (attemptedAt: string): string => {
       const snapshot = buildSnapshot([buildTrack()]);
       saveSnapshot(database, snapshot, FIRST_SAVE);
-      markReconciled(database, snapshot.spotifyPlaylistId, reconciledAt, randomText('error'));
+      markReconcileFailed(database, snapshot.spotifyPlaylistId, attemptedAt, randomText('error'));
       return snapshot.spotifyPlaylistId;
     };
 
@@ -359,7 +393,7 @@ describe('playlist store', () => {
     it('is due when it has pending tracks', () => {
       const snapshot = buildSnapshot([buildTrack()]);
       saveSnapshot(database, snapshot, FIRST_SAVE);
-      markReconciled(database, snapshot.spotifyPlaylistId, SECOND_SAVE, null);
+      markReconciled(database, snapshot.spotifyPlaylistId, SECOND_SAVE);
 
       expect(findDue(null)).toEqual([snapshot.spotifyPlaylistId]);
     });
@@ -394,10 +428,37 @@ describe('playlist store', () => {
         [{ position: 0, state: 'matched', navidromeSongId: randomText('song') }],
         MATCHED_AT
       );
-      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT, null);
+      markReconciled(database, snapshot.spotifyPlaylistId, MATCHED_AT);
       saveSnapshot(database, snapshot, SECOND_SAVE);
 
       expect(findDue(null)).toEqual([snapshot.spotifyPlaylistId]);
+    });
+
+    it('is not due while a playlist that failed after an earlier success is waiting to retry', () => {
+      const spotifyPlaylistId = saveFullyMatched(SECOND_SAVE);
+      markReconcileFailed(database, spotifyPlaylistId, '2026-12-05T09:59:30.000Z', randomText('error'));
+
+      expect(findDue(SCANNED_AT)).toEqual([]);
+    });
+
+    it('is due once a playlist that failed after an earlier success has waited to retry', () => {
+      const spotifyPlaylistId = saveFullyMatched(SECOND_SAVE);
+      markReconcileFailed(database, spotifyPlaylistId, '2026-12-05T09:59:00.000Z', randomText('error'));
+
+      expect(findDue(SCANNED_AT)).toEqual([spotifyPlaylistId]);
+    });
+
+    it('is due when a track was matched after the last successful reconcile', () => {
+      const spotifyPlaylistId = saveFullyMatched(FIRST_SAVE);
+
+      expect(findDue(null)).toEqual([spotifyPlaylistId]);
+    });
+
+    it('is not due once a reconcile succeeds after the last track match', () => {
+      const spotifyPlaylistId = saveFullyMatched(FIRST_SAVE);
+      markReconciled(database, spotifyPlaylistId, SECOND_SAVE);
+
+      expect(findDue(null)).toEqual([]);
     });
 
     it('is not due while an errored playlist is waiting to retry', () => {
