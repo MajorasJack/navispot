@@ -3,12 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
 import { ACCESS_CODE_HEADER, type LidarrCheck, type NavidromeCheck } from '@/lib/self-hosted/types';
 
-vi.mock('@/lib/self-hosted/runtime', () => ({ getSelfHostedRuntime: vi.fn() }));
+const { getSelfHostedRuntime, runtimeModuleFactory } = vi.hoisted(() => {
+  const getSelfHostedRuntime = vi.fn();
+  return { getSelfHostedRuntime, runtimeModuleFactory: vi.fn(() => ({ getSelfHostedRuntime })) };
+});
+
+vi.mock('@/lib/self-hosted/runtime', runtimeModuleFactory);
 vi.mock('@/lib/self-hosted/connection-checks', () => ({ checkNavidrome: vi.fn(), checkLidarr: vi.fn() }));
 
-const { getSelfHostedRuntime } = await import('@/lib/self-hosted/runtime');
 const { checkLidarr, checkNavidrome } = await import('@/lib/self-hosted/connection-checks');
 const { GET } = await import('./route');
+
+const LIMITER_KEY = Symbol.for('navispot.accessCodeLimiter');
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`;
 
@@ -29,9 +35,12 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
   ...overrides,
 });
 
-const statusRequest = (accessCode?: string): Request =>
+const statusRequest = (accessCode?: string, clientAddress: string = randomText('client')): Request =>
   new Request('http://localhost/api/self-hosted/status', {
-    headers: accessCode === undefined ? {} : { [ACCESS_CODE_HEADER]: accessCode },
+    headers: {
+      'x-forwarded-for': clientAddress,
+      ...(accessCode === undefined ? {} : { [ACCESS_CODE_HEADER]: accessCode }),
+    },
   });
 
 describe('GET /api/self-hosted/status', () => {
@@ -43,10 +52,21 @@ describe('GET /api/self-hosted/status', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.resetAllMocks();
+    delete (globalThis as Record<symbol, unknown>)[LIMITER_KEY];
+  });
+
+  it('loads the runtime module only when GET runs', async () => {
+    const callsAfterImport = runtimeModuleFactory.mock.calls.length;
+    getSelfHostedRuntime.mockReturnValue(buildRuntime());
+
+    await GET(statusRequest());
+
+    expect(callsAfterImport).toBe(0);
+    expect(runtimeModuleFactory).toHaveBeenCalledTimes(1);
   });
 
   it('returns enabled false with the problem when the mode is off', async () => {
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(null);
+    getSelfHostedRuntime.mockReturnValue(null);
     vi.stubEnv('NAVIDROME_URL', 'http://navidrome.test');
     vi.stubEnv('NAVIDROME_USERNAME', randomText('user'));
     vi.stubEnv('NAVIDROME_PASSWORD', '');
@@ -62,7 +82,7 @@ describe('GET /api/self-hosted/status', () => {
   });
 
   it('reports that the server did not start self-hosted mode when it is configured but has no runtime', async () => {
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(null);
+    getSelfHostedRuntime.mockReturnValue(null);
     vi.stubEnv('NAVIDROME_URL', 'http://navidrome.test');
     vi.stubEnv('NAVIDROME_USERNAME', randomText('user'));
     vi.stubEnv('NAVIDROME_PASSWORD', randomText('password'));
@@ -78,7 +98,7 @@ describe('GET /api/self-hosted/status', () => {
   });
 
   it('returns enabled true without checks when the access code is wrong', async () => {
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
+    getSelfHostedRuntime.mockReturnValue(buildRuntime());
 
     const response = await GET(statusRequest(randomText('wrong-code')));
 
@@ -89,7 +109,7 @@ describe('GET /api/self-hosted/status', () => {
   });
 
   it('returns enabled true without checks when no access code is sent', async () => {
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
+    getSelfHostedRuntime.mockReturnValue(buildRuntime());
 
     const response = await GET(statusRequest());
 
@@ -101,7 +121,7 @@ describe('GET /api/self-hosted/status', () => {
 
   it('returns checks when the access code is valid', async () => {
     const runtime = buildRuntime();
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    getSelfHostedRuntime.mockReturnValue(runtime);
 
     const response = await GET(statusRequest(runtime.config.accessCode));
 
@@ -117,7 +137,7 @@ describe('GET /api/self-hosted/status', () => {
   it('returns lidarr null when Lidarr is not configured', async () => {
     const runtime = buildRuntime();
     runtime.config.lidarr = null;
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    getSelfHostedRuntime.mockReturnValue(runtime);
 
     const response = await GET(statusRequest(runtime.config.accessCode));
 
@@ -128,16 +148,30 @@ describe('GET /api/self-hosted/status', () => {
   it('reports the store error', async () => {
     const storeError = randomText('disk full');
     const runtime = buildRuntime({ storeError });
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    getSelfHostedRuntime.mockReturnValue(runtime);
 
     const response = await GET(statusRequest(runtime.config.accessCode));
 
     expect((await response.json()).checks.store).toEqual({ ok: false, error: storeError });
   });
 
+  it('returns enabled true without checks for a right code from a locked client', async () => {
+    const runtime = buildRuntime();
+    getSelfHostedRuntime.mockReturnValue(runtime);
+    const clientAddress = randomText('client');
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await GET(statusRequest(randomText('wrong-code'), clientAddress));
+    }
+
+    const response = await GET(statusRequest(runtime.config.accessCode, clientAddress));
+
+    expect(await response.json()).toEqual({ enabled: true });
+    expect(checkNavidrome).not.toHaveBeenCalled();
+  });
+
   it('never includes secrets in the response body', async () => {
     const runtime = buildRuntime();
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    getSelfHostedRuntime.mockReturnValue(runtime);
 
     const responseBody = await (await GET(statusRequest(runtime.config.accessCode))).text();
 

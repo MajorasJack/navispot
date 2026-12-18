@@ -1,3 +1,4 @@
+import 'server-only';
 import path from 'node:path';
 
 export interface NavidromeConnection {

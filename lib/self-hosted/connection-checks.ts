@@ -1,3 +1,4 @@
+import 'server-only';
 import type { LidarrConnection, NavidromeConnection } from './config';
 import { CHECK_TIMEOUT_MS, type LidarrCheck, type NavidromeCheck } from './types';
 

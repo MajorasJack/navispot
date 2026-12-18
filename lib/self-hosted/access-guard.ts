@@ -1,3 +1,4 @@
+import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { SelfHostedConfig } from './config';
 import { ACCESS_CODE_HEADER } from './types';

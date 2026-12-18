@@ -1,7 +1,9 @@
+import 'server-only';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SelfHostedConfig } from './config';
 import { createReconciler, RECONCILER_INTERVAL_MS, type Reconciler } from './reconciler';
+import { redactSecrets, selfHostedSecrets } from './redact';
 import { DATABASE_FILE_NAME, openDatabase } from './store/database';
 
 export interface SelfHostedRuntime {
@@ -19,8 +21,10 @@ const runtimeHolder = globalThis as RuntimeHolder;
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-const reportTickError = (error: unknown): void =>
-  console.error(`NaviSpot reconciler tick failed: ${describeError(error)}`);
+const reportTickError =
+  (config: SelfHostedRuntime['config']) =>
+  (error: unknown): void =>
+    console.error(`NaviSpot reconciler tick failed: ${redactSecrets(describeError(error), selfHostedSecrets(config))}`);
 
 const runTick = async (): Promise<void> => {};
 
@@ -51,7 +55,7 @@ export const startSelfHostedRuntime = (config: SelfHostedConfig): SelfHostedRunt
 
   const { database, storeError } = openStore(config.dataDir);
   const reconciler = database
-    ? createReconciler({ intervalMs: RECONCILER_INTERVAL_MS, runTick, onError: reportTickError })
+    ? createReconciler({ intervalMs: RECONCILER_INTERVAL_MS, runTick, onError: reportTickError(config) })
     : null;
   reconciler?.start();
 

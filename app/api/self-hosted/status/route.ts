@@ -1,7 +1,7 @@
-import { hasValidAccessCode } from '@/lib/self-hosted/access-guard';
 import { readSelfHostedConfig } from '@/lib/self-hosted/config';
 import { checkLidarr, checkNavidrome } from '@/lib/self-hosted/connection-checks';
-import { getSelfHostedRuntime, type SelfHostedRuntime } from '@/lib/self-hosted/runtime';
+import { verifyAccessCode } from '@/lib/self-hosted/route-auth';
+import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
 import type { SelfHostedStatus } from '@/lib/self-hosted/types';
 
 export const dynamic = 'force-dynamic';
@@ -36,15 +36,16 @@ const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHost
  * the results of the Navidrome, Lidarr and store checks.
  *
  * Always answers 200: `{ enabled: false, problem? }` when the mode is off or was configured but
- * not started by the server, `{ enabled: true }`
- * when the access code is missing or wrong, and `{ enabled: true, checks }` otherwise.
+ * not started by the server, `{ enabled: true }` when the access code is missing or wrong or the client
+ * is locked out after too many wrong codes, and `{ enabled: true, checks }` otherwise.
  */
 export const GET = async (request: Request): Promise<Response> => {
+  const { getSelfHostedRuntime } = await import('@/lib/self-hosted/runtime');
   const selfHostedRuntime = getSelfHostedRuntime();
 
   if (!selfHostedRuntime) return Response.json(disabledStatus());
 
-  if (!hasValidAccessCode(request, selfHostedRuntime.config.accessCode)) {
+  if (verifyAccessCode(request, selfHostedRuntime.config.accessCode) !== 'valid') {
     return Response.json({ enabled: true } satisfies SelfHostedStatus);
   }
 
