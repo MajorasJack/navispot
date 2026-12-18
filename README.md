@@ -159,9 +159,13 @@ NAVISPOT_ACCESS_CODE=at-least-12-characters
 # NAVISPOT_DATA_DIR=./data   # optional, defaults to ./data
 # LIDARR_URL=http://lidarr:8686   # optional, needs both Lidarr variables
 # LIDARR_API_KEY=
+# LIDARR_ROOT_FOLDER=/music   # optional, see below
+# LIDARR_QUALITY_PROFILE=Lossless   # optional
+# LIDARR_METADATA_PROFILE=Standard   # optional
 # NAVISPOT_TRUSTED_PROXY=true   # set when NaviSpot sits behind a reverse proxy
 ```
 
+- When NaviSpot adds an artist to Lidarr, it uses the first root folder, quality profile and metadata profile that Lidarr lists. Set `LIDARR_ROOT_FOLDER` (a path Lidarr already has as a root folder), `LIDARR_QUALITY_PROFILE` and `LIDARR_METADATA_PROFILE` (matched by exact name) to choose different ones. If a name does not exist in Lidarr, the request fails with a clear message rather than falling back. When asking for a single, NaviSpot switches to a metadata profile that allows singles if yours does not.
 - Self-hosted mode needs Node.js 24 (its store uses the built-in `node:sqlite`). The Docker image and CI already use Node.js 24; hosted mode runs on any supported Node.js version.
 - The mode is on only when all four of `NAVIDROME_URL`, `NAVIDROME_USERNAME`, `NAVIDROME_PASSWORD` and `NAVISPOT_ACCESS_CODE` are set.
 - The Navidrome account must be an admin, so NaviSpot can start library scans.

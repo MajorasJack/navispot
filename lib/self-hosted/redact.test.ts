@@ -49,7 +49,7 @@ describe('selfHostedSecrets', () => {
   const enabledConfig = (lidarrApiKey: string | null): Extract<SelfHostedConfig, { enabled: true }> => ({
     enabled: true,
     navidrome: { url: 'http://navidrome.test', username: randomText('user'), password: randomText('password') },
-    lidarr: lidarrApiKey === null ? null : { url: 'http://lidarr.test', apiKey: lidarrApiKey },
+    lidarr: lidarrApiKey === null ? null : { url: 'http://lidarr.test', apiKey: lidarrApiKey, preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null } },
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
     trustProxy: false,

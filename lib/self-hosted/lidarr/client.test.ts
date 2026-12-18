@@ -1,0 +1,265 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createLidarrClient } from './client'
+import { LidarrError, type LidarrAlbum, type LidarrAlbumLookup } from './types'
+
+const config = { url: 'http://lidarr:8686', apiKey: 'secret-key' }
+
+const jsonResponse = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const stubFetch = (...responses: Array<Response | Error>) => {
+  const fetchMock = vi.fn()
+  for (const response of responses) {
+    if (response instanceof Error) fetchMock.mockRejectedValueOnce(response)
+    else fetchMock.mockResolvedValueOnce(response)
+  }
+  vi.stubGlobal('fetch', fetchMock)
+
+  return fetchMock
+}
+
+const callAt = (fetchMock: ReturnType<typeof vi.fn>, index = 0): { url: string; init: RequestInit } => ({
+  url: fetchMock.mock.calls[index][0] as string,
+  init: fetchMock.mock.calls[index][1] as RequestInit,
+})
+
+const album: LidarrAlbum = {
+  title: 'Discovery',
+  foreignAlbumId: 'mb-album',
+  albumType: 'Album',
+  monitored: false,
+  artist: { artistName: 'Daft Punk', foreignArtistId: 'mb-artist' },
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('createLidarrClient', () => {
+  it('sends the API key to the v1 API', async () => {
+    const fetchMock = stubFetch(jsonResponse([]))
+
+    await createLidarrClient(config).lookupAlbums('daft punk')
+
+    const { url, init } = callAt(fetchMock)
+    expect(url).toBe('http://lidarr:8686/api/v1/album/lookup?term=daft%20punk')
+    expect(new Headers(init.headers).get('X-Api-Key')).toBe('secret-key')
+  })
+
+  it('satisfies the album lookup used by the resolver', () => {
+    const lookup: LidarrAlbumLookup = createLidarrClient(config)
+
+    expect(typeof lookup.lookupAlbums).toBe('function')
+  })
+
+  it('gets an album by id', async () => {
+    const fetchMock = stubFetch(jsonResponse({ ...album, id: 5 }))
+
+    const result = await createLidarrClient(config).getAlbum(5)
+
+    expect(callAt(fetchMock).url).toBe('http://lidarr:8686/api/v1/album/5')
+    expect(result.id).toBe(5)
+  })
+
+  it('posts an album search command and returns the command id', async () => {
+    const fetchMock = stubFetch(jsonResponse({ id: 42 }))
+
+    const commandId = await createLidarrClient(config).searchAlbum(7)
+
+    const { url, init } = callAt(fetchMock)
+    expect(url).toBe('http://lidarr:8686/api/v1/command')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({ name: 'AlbumSearch', albumIds: [7] })
+    expect(commandId).toBe(42)
+  })
+
+  it('returns null for a command Lidarr no longer knows', async () => {
+    stubFetch(jsonResponse({}, 404))
+
+    await expect(createLidarrClient(config).getCommandStatus(1)).resolves.toBeNull()
+  })
+
+  it.each([
+    ['queued', 'queued'],
+    ['started', 'started'],
+    ['completed', 'completed'],
+    ['failed', 'failed'],
+    ['aborted', 'failed'],
+    ['cancelled', 'failed'],
+  ])('maps the command status %s to %s', async (lidarrStatus, expected) => {
+    stubFetch(jsonResponse({ id: 1, status: lidarrStatus }))
+
+    await expect(createLidarrClient(config).getCommandStatus(1)).resolves.toBe(expected)
+  })
+
+  it('monitors an artist through the editor endpoint', async () => {
+    const fetchMock = stubFetch(jsonResponse([]))
+
+    await createLidarrClient(config).setArtistMonitored(3)
+
+    const { url, init } = callAt(fetchMock)
+    expect(url).toBe('http://lidarr:8686/api/v1/artist/editor')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual({ artistIds: [3], monitored: true })
+  })
+
+  it('monitors an album', async () => {
+    const fetchMock = stubFetch(jsonResponse([]))
+
+    await createLidarrClient(config).setAlbumMonitored(9)
+
+    const { url, init } = callAt(fetchMock)
+    expect(url).toBe('http://lidarr:8686/api/v1/album/monitor')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual({ albumIds: [9], monitored: true })
+  })
+
+  it('adds an album with the target and without starting a search', async () => {
+    const created = { ...album, id: 11, artistId: 4, monitored: true }
+    const fetchMock = stubFetch(jsonResponse(created))
+
+    const result = await createLidarrClient(config).addAlbum(album, {
+      rootFolderPath: '/music',
+      qualityProfileId: 2,
+      metadataProfileId: 11,
+    })
+
+    const { url, init } = callAt(fetchMock)
+    expect(url).toBe('http://lidarr:8686/api/v1/album')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({
+      ...album,
+      monitored: true,
+      anyReleaseOk: true,
+      addOptions: { searchForNewAlbum: false },
+      artist: {
+        ...album.artist,
+        qualityProfileId: 2,
+        metadataProfileId: 11,
+        rootFolderPath: '/music',
+        monitored: true,
+        monitorNewItems: 'none',
+        addOptions: { monitor: 'none', searchForMissingAlbums: false },
+      },
+    })
+    expect(result).toEqual(created)
+  })
+
+  it('maps the first status message of a queue item', async () => {
+    stubFetch(
+      jsonResponse({
+        records: [
+          {
+            albumId: 1,
+            trackedDownloadState: 'importBlocked',
+            statusMessages: [{ title: 'x', messages: ['No files found'] }],
+          },
+          { albumId: 2, trackedDownloadState: 'downloading', errorMessage: 'Disk full' },
+          { albumId: 3, trackedDownloadState: 'downloading' },
+        ],
+      }),
+    )
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toEqual([
+      { albumId: 1, trackedDownloadState: 'importBlocked', statusMessage: 'No files found' },
+      { albumId: 2, trackedDownloadState: 'downloading', statusMessage: 'Disk full' },
+      { albumId: 3, trackedDownloadState: 'downloading', statusMessage: null },
+    ])
+  })
+
+  it('reads history since a date and normalises the event dates', async () => {
+    const fetchMock = stubFetch(
+      jsonResponse([
+        { albumId: 1, eventType: 'downloadFailed', date: '2026-12-18T01:02:03Z', data: { message: 'Bad' } },
+        { albumId: 2, eventType: 'trackFileImported', date: '2026-12-18T02:00:00Z' },
+      ]),
+    )
+
+    const events = await createLidarrClient(config).getHistorySince('2026-12-18T00:00:00.000Z')
+
+    expect(callAt(fetchMock).url).toBe(
+      'http://lidarr:8686/api/v1/history/since?date=2026-12-18T00%3A00%3A00.000Z',
+    )
+    expect(events).toEqual([
+      { albumId: 1, eventType: 'downloadFailed', date: '2026-12-18T01:02:03.000Z', message: 'Bad' },
+      { albumId: 2, eventType: 'trackFileImported', date: '2026-12-18T02:00:00.000Z', message: null },
+    ])
+  })
+
+  it('reads the root folders and profiles Lidarr can add to', async () => {
+    const fetchMock = stubFetch(
+      jsonResponse([{ id: 1, path: '/music' }]),
+      jsonResponse([{ id: 2, name: 'Lossless', items: [] }]),
+      jsonResponse([
+        {
+          id: 3,
+          name: 'Everything',
+          primaryAlbumTypes: [
+            { albumType: { name: 'Album' }, allowed: true },
+            { albumType: { name: 'Single' }, allowed: true },
+          ],
+        },
+        { id: 4, name: 'Albums', primaryAlbumTypes: [{ albumType: { name: 'Single' }, allowed: false }] },
+      ]),
+    )
+
+    const options = await createLidarrClient(config).getAddOptions()
+
+    expect(fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([
+      'http://lidarr:8686/api/v1/metadataprofile',
+      'http://lidarr:8686/api/v1/qualityprofile',
+      'http://lidarr:8686/api/v1/rootfolder',
+    ])
+    expect(options).toEqual({
+      rootFolders: ['/music'],
+      qualityProfiles: [{ id: 2, name: 'Lossless' }],
+      metadataProfiles: [
+        { id: 3, name: 'Everything', allowsSingles: true },
+        { id: 4, name: 'Albums', allowsSingles: false },
+      ],
+    })
+  })
+
+  it.each([401, 403])('reports status %i as unauthorised', async (status) => {
+    stubFetch(jsonResponse({}, status))
+
+    await expect(createLidarrClient(config).getQueue()).rejects.toMatchObject({ kind: 'unauthorised', status })
+  })
+
+  it('reports a network failure as unreachable', async () => {
+    stubFetch(new TypeError('fetch failed'))
+
+    await expect(createLidarrClient(config).getQueue()).rejects.toMatchObject({ kind: 'unreachable' })
+  })
+
+  it('reports a missing album as not-found', async () => {
+    stubFetch(jsonResponse({}, 404))
+
+    await expect(createLidarrClient(config).getAlbum(1)).rejects.toMatchObject({ kind: 'not-found', status: 404 })
+  })
+
+  it('reports invalid JSON as bad-response', async () => {
+    stubFetch(new Response('<html>', { status: 200 }))
+
+    const failure = await createLidarrClient(config).getAlbum(1).catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(LidarrError)
+    expect(failure).toMatchObject({ kind: 'bad-response' })
+  })
+
+  it('reports an unexpected status as bad-response', async () => {
+    stubFetch(jsonResponse({}, 500))
+
+    await expect(createLidarrClient(config).getQueue()).rejects.toMatchObject({ kind: 'bad-response', status: 500 })
+  })
+
+  it('passes the caller abort signal to the request', async () => {
+    const fetchMock = stubFetch(jsonResponse([]))
+    const controller = new AbortController()
+
+    await createLidarrClient(config).lookupAlbums('x', controller.signal)
+    controller.abort()
+
+    expect(callAt(fetchMock).init.signal?.aborted).toBe(true)
+  })
+})

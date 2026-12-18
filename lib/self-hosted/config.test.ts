@@ -62,7 +62,11 @@ describe('readSelfHostedConfig', () => {
     const both = readSelfHostedConfig({ ...validEnv, LIDARR_URL: 'http://lidarr:8686/', LIDARR_API_KEY: 'key' });
 
     expect(urlOnly.enabled && urlOnly.lidarr).toBeNull();
-    expect(both.enabled && both.lidarr).toEqual({ url: 'http://lidarr:8686', apiKey: 'key' });
+    expect(both.enabled && both.lidarr).toEqual({
+      url: 'http://lidarr:8686',
+      apiKey: 'key',
+      preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null },
+    });
   });
 
   it('defaults the data directory to data under the working directory', () => {
@@ -99,16 +103,40 @@ describe('readSelfHostedConfig', () => {
       NAVISPOT_ACCESS_CODE: '  a-long-access-code ',
       LIDARR_URL: ' http://lidarr:8686 ',
       LIDARR_API_KEY: ' key ',
+      LIDARR_ROOT_FOLDER: ' /music ',
+      LIDARR_QUALITY_PROFILE: ' Lossless ',
+      LIDARR_METADATA_PROFILE: ' Standard ',
       NAVISPOT_DATA_DIR: ' /var/lib/navispot ',
     });
 
     expect(config).toEqual({
       enabled: true,
       navidrome: { url: 'http://navidrome:4533', username: 'jack', password: 'secret' },
-      lidarr: { url: 'http://lidarr:8686', apiKey: 'key' },
+      lidarr: {
+        url: 'http://lidarr:8686',
+        apiKey: 'key',
+        preferences: { rootFolder: '/music', qualityProfile: 'Lossless', metadataProfile: 'Standard' },
+      },
       accessCode: 'a-long-access-code',
       dataDir: '/var/lib/navispot',
       trustProxy: false,
+    });
+  });
+
+  it('reads the Lidarr add preferences and treats empty values as null', () => {
+    const configured = readSelfHostedConfig({
+      ...validEnv,
+      LIDARR_URL: 'http://lidarr:8686',
+      LIDARR_API_KEY: 'key',
+      LIDARR_ROOT_FOLDER: '/data/music',
+      LIDARR_QUALITY_PROFILE: 'FLAC',
+      LIDARR_METADATA_PROFILE: '   ',
+    });
+
+    expect(configured.enabled && configured.lidarr?.preferences).toEqual({
+      rootFolder: '/data/music',
+      qualityProfile: 'FLAC',
+      metadataProfile: null,
     });
   });
 });

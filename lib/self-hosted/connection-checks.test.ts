@@ -14,6 +14,7 @@ const navidromeConnection = (): NavidromeConnection => ({
 const lidarrConnection = (): LidarrConnection => ({
   url: 'http://lidarr.test',
   apiKey: randomText('api-key'),
+  preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null },
 });
 
 const stubFetch = (respond: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>): ReturnType<typeof vi.fn> => {

@@ -25,7 +25,7 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
   config: {
     enabled: true,
     navidrome: { url: 'http://navidrome.test', username: randomText('user'), password: randomText('password') },
-    lidarr: { url: 'http://lidarr.test', apiKey: randomText('api-key') },
+    lidarr: { url: 'http://lidarr.test', apiKey: randomText('api-key'), preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null } },
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
     trustProxy: false,
