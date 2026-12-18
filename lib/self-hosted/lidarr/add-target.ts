@@ -1,3 +1,4 @@
+import 'server-only'
 import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import type { AddTarget, LidarrAddOptions } from './client'
 import type { ReleaseMode } from './types'
@@ -26,7 +27,9 @@ export const chooseAddTarget = (
   }
 
   const rootFolderPath =
-    preferences.rootFolder === null ? options.rootFolders[0] : options.rootFolders.find(
+    preferences.rootFolder === null
+      ? options.rootFolders[0]
+      : options.rootFolders.find(
           (path) => withoutTrailingSlashes(path) === withoutTrailingSlashes(preferences.rootFolder ?? ''),
         )
   if (rootFolderPath === undefined) {
