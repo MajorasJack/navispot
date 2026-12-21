@@ -9,6 +9,7 @@ import {
   stopRequest,
   submitRequests,
   tryDifferentDownload,
+  warmReview,
 } from './lidarr-client';
 import { ACCESS_CODE_HEADER } from './types';
 import type { ListedWait, PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
@@ -106,6 +107,26 @@ describe('lidarr-client', () => {
       'POST',
       { spotifyPlaylistId: 'playlist-1', positions: [0], mode: 'single' },
     ]);
+  });
+
+  it('asks the server to warm up a playlist\'s review with the access code', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 202 }));
+
+    await warmReview('playlist-1', 'secret-code');
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([url, init.method, init.headers[ACCESS_CODE_HEADER], JSON.parse(init.body)]).toEqual([
+      '/api/sync/warm',
+      'POST',
+      'secret-code',
+      { spotifyPlaylistId: 'playlist-1' },
+    ]);
+  });
+
+  it('rejects a refused warm-up with the server\'s message', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Playlist not found' }, 404));
+
+    await expect(warmReview('playlist-1', 'secret-code')).rejects.toThrow('Playlist not found');
   });
 
   it('posts request items and returns the created request ids', async () => {

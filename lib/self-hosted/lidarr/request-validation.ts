@@ -17,6 +17,8 @@ export type WaitBodyParseResult =
   | { ok: true; spotifyPlaylistId: string; position: number; mode: ReleaseMode }
   | { ok: false; error: string }
 
+export type WarmBodyParseResult = { ok: true; spotifyPlaylistId: string } | { ok: false; error: string }
+
 export type CancelWaitBodyParseResult = { ok: true; trackKey: string } | { ok: false; error: string }
 
 export const MAX_TRACK_KEY_LENGTH = 2000
@@ -93,6 +95,20 @@ export const parseResolveBody = (body: unknown): ResolveBodyParseResult => {
   }
 
   return { ok: true, spotifyPlaylistId, positions: [...new Set(positions)], mode }
+}
+
+/**
+ * Validates an untrusted body asking to warm up the review of a playlist's missing songs.
+ *
+ * Returns the playlist id, or the first problem found as a message safe to return to the browser. The
+ * playlist id is at most 200 characters; other fields are ignored.
+ */
+export const parseWarmBody = (body: unknown): WarmBodyParseResult => {
+  const playlistError = playlistIdProblem(body)
+
+  return playlistError === null
+    ? { ok: true, spotifyPlaylistId: (body as { spotifyPlaylistId: string }).spotifyPlaylistId }
+    : { ok: false, error: playlistError }
 }
 
 /**

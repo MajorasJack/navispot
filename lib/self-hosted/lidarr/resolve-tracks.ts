@@ -7,7 +7,7 @@ import {
 } from '@/lib/musicbrainz/server-client'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
-import type { ReleaseMode, ResolvedTrack } from '@/lib/self-hosted/sync/types'
+import type { ReleaseMode, ResolvedTrack, TrackState } from '@/lib/self-hosted/sync/types'
 import { artistClashMessage, findArtistNameClash, findNewArtistClashes, newArtistClashMessage } from './artist-clash'
 import type { LidarrClient } from './client'
 import { prefetchIsrcLookup, resolveSong, type RecordingSearch } from './resolve'
@@ -25,6 +25,18 @@ export interface ResolveTracksDependencies {
 interface RememberingLookup extends LidarrAlbumLookup {
   albumFor(foreignAlbumId: string): LidarrAlbum | undefined
 }
+
+/** How long a MusicBrainz call made for the review keeps retrying a busy MusicBrainz before the song comes back busy. */
+export const REVIEW_RETRY_BUDGET_MS = 10_000
+
+const MISSING_STATES: readonly TrackState[] = ['not-found', 'unavailable']
+
+/**
+ * Says whether the review can request a stored track: it was matched against Navidrome at least once and is
+ * `not-found` or `unavailable`.
+ */
+export const isMissingTrack = (track: StoredTrack): boolean =>
+  track.lastMatchedAt !== null && MISSING_STATES.includes(track.state)
 
 const RESOLVE_CONCURRENCY = 4
 

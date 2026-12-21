@@ -1,11 +1,12 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
 import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
 import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
 import { useNeedsYou } from "@/components/SelfHosted/useNeedsYou"
 import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
+import { warmReview } from "@/lib/self-hosted/lidarr-client"
 
 export interface SelectedPlaylist {
   id: string
@@ -42,6 +43,9 @@ const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: strin
     ? { harmonyUrl: serverSync.status.harmonyUrl ?? null, lidarrUrl: serverSync.status.lidarrUrl ?? null }
     : { harmonyUrl: null, lidarrUrl: null }
 
+/** How long after warming up a playlist's review the panel waits before warming it up again. */
+const REVIEW_WARM_INTERVAL_MS = 2 * 60 * 1000
+
 const statusColors = {
   exported: "bg-green-100 text-green-800 border-green-200",
   exporting: "bg-blue-100 text-blue-800 border-blue-200",
@@ -70,6 +74,14 @@ export function SelectedPlaylistsPanel({
   const syncedNotFoundCounts = useSyncedNotFoundCounts(canFindMissingSongs, serverSync?.accessCode ?? "")
   const needsYou = useNeedsYou(isLidarrAuthorised(serverSync), serverSync?.accessCode ?? "")
   const [requestedPlaylistIds, setRequestedPlaylistIds] = useState<ReadonlySet<string>>(new Set())
+  const lastWarmedAtRef = useRef<Map<string, number>>(new Map())
+  const warmUpReview = (spotifyPlaylistId: string): void => {
+    if (!canFindMissingSongs || !serverSync) return
+    const lastWarmedAt = lastWarmedAtRef.current.get(spotifyPlaylistId)
+    if (lastWarmedAt !== undefined && Date.now() - lastWarmedAt < REVIEW_WARM_INTERVAL_MS) return
+    lastWarmedAtRef.current.set(spotifyPlaylistId, Date.now())
+    warmReview(spotifyPlaylistId, serverSync.accessCode).catch((): void => undefined)
+  }
   const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
   const markReviewedPlaylistRequested = useCallback(
     (): void =>
@@ -175,6 +187,8 @@ export function SelectedPlaylistsPanel({
                   {canFindMissingSongs && missingSongCount(playlist) > 0 && (
                     <button
                       type="button"
+                      onPointerEnter={() => warmUpReview(playlist.id)}
+                      onFocus={() => warmUpReview(playlist.id)}
                       onClick={(event) => {
                         event.stopPropagation()
                         setReviewedPlaylist(playlist)

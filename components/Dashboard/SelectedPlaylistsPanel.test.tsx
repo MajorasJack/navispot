@@ -216,4 +216,128 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/sync/attention', expect.anything()));
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
   });
+
+  describe('warming up the review', () => {
+    const warmCalls = (): unknown[] =>
+      fetchMock.mock.calls.filter(([url]) => url === '/api/sync/warm').map(([, init]) => JSON.parse(init.body));
+
+    const renderWithIsExporting = (rows: SelectedPlaylist[], isExporting: boolean) =>
+      render(
+        <SelectedPlaylistsPanel
+          selectedPlaylists={rows}
+          onPlaylistClick={noop}
+          currentPlaylistId={null}
+          isExporting={isExporting}
+          checkedPlaylistIds={new Set<string>()}
+          onToggleCheck={noop}
+          onToggleCheckAll={noop}
+          serverSync={selfHosted(authorisedLidarr)}
+        />,
+      );
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('warms up the playlist when the pointer enters its button', () => {
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+      expect(warmCalls()).toEqual([{ spotifyPlaylistId: 'playlist-1' }]);
+    });
+
+    it('warms up the playlist when its button gets keyboard focus', () => {
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+      fireEvent.focus(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+      expect(warmCalls()).toEqual([{ spotifyPlaylistId: 'playlist-1' }]);
+    });
+
+    it('sends the access code with the warm-up', () => {
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+      const [, init] = fetchMock.mock.calls.find(([url]) => url === '/api/sync/warm') ?? [];
+      expect(init.headers['X-NaviSpot-Access-Code']).toBe('secret-code');
+    });
+
+    it('does not warm up any playlist until the user reaches its button', async () => {
+      renderPanel([exportedRow(), exportedRow({ id: 'playlist-2', name: 'Commute' })], selfHosted(authorisedLidarr));
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      expect(warmCalls()).toEqual([]);
+    });
+
+    it('warms up the same playlist once within two minutes', () => {
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+      const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+
+      fireEvent.pointerEnter(button);
+      fireEvent.focus(button);
+      fireEvent.pointerEnter(button);
+
+      expect(warmCalls()).toHaveLength(1);
+    });
+
+    it('warms up the same playlist again after two minutes', () => {
+      const startedAt = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+      const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+      fireEvent.pointerEnter(button);
+      nowSpy.mockReturnValue(startedAt + 2 * 60 * 1000);
+
+      fireEvent.pointerEnter(button);
+
+      expect(warmCalls()).toHaveLength(2);
+    });
+
+    it('throttles each playlist on its own', () => {
+      renderPanel([exportedRow(), exportedRow({ id: 'playlist-2', name: 'Commute', unmatched: 2 })], selfHosted(authorisedLidarr));
+
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 2 missing songs in Lidarr' }));
+
+      expect(warmCalls()).toEqual([{ spotifyPlaylistId: 'playlist-1' }, { spotifyPlaylistId: 'playlist-2' }]);
+    });
+
+    it('keeps the button working when the warm-up fails', async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url === '/api/sync/warm' ? new Response(JSON.stringify({ error: 'Playlist not found' }), { status: 404 }) : answerBy([])(url),
+      );
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+      const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+      fireEvent.pointerEnter(button);
+      await waitFor(() => expect(warmCalls()).toHaveLength(1));
+
+      fireEvent.click(button);
+
+      expect(screen.getByRole('dialog', { name: 'Review Road Trip' })).toBeTruthy();
+    });
+
+    it('does not warm up while finding missing songs is unavailable', async () => {
+      const { rerender } = renderWithIsExporting([exportedRow()], false);
+      const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+      rerender(
+        <SelectedPlaylistsPanel
+          selectedPlaylists={[exportedRow()]}
+          onPlaylistClick={noop}
+          currentPlaylistId={null}
+          isExporting
+          checkedPlaylistIds={new Set<string>()}
+          onToggleCheck={noop}
+          onToggleCheckAll={noop}
+          serverSync={selfHosted(authorisedLidarr)}
+        />,
+      );
+
+      fireEvent.pointerEnter(button);
+      fireEvent.focus(button);
+
+      expect(warmCalls()).toEqual([]);
+    });
+  });
 });

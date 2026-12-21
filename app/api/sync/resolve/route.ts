@@ -2,19 +2,12 @@ import { parseResolveBody } from '@/lib/self-hosted/lidarr/request-validation';
 import { redactSecrets, selfHostedSecrets } from '@/lib/self-hosted/redact';
 import { readJsonBody } from '@/lib/self-hosted/request-body';
 import { authoriseSelfHostedRequest } from '@/lib/self-hosted/route-auth';
-import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store';
-import type { ResolvedTrack, TrackState } from '@/lib/self-hosted/sync/types';
+import type { ResolvedTrack } from '@/lib/self-hosted/sync/types';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const MISSING_STATES: readonly TrackState[] = ['not-found', 'unavailable'];
-
 const CLIENT_CLOSED_REQUEST = 499;
-
-const REVIEW_RETRY_BUDGET_MS = 10_000;
-
-const isMissing = (track: StoredTrack): boolean => track.lastMatchedAt !== null && MISSING_STATES.includes(track.state);
 
 const unresolved = (position: number, error: string): ResolvedTrack => ({
   position,
@@ -58,7 +51,7 @@ export const POST = async (request: Request): Promise<Response> => {
   if (!parsedRequest.ok) return Response.json({ error: parsedRequest.error }, { status: 400 });
 
   const { spotifyPlaylistId, positions, mode } = parsedRequest;
-  const [{ loadPlaylistForReconcile }, { resolveTracks, warmIsrcCache }, { withSharedArtistList }] = await Promise.all([
+  const [{ loadPlaylistForReconcile }, { resolveTracks, warmIsrcCache, isMissingTrack, REVIEW_RETRY_BUDGET_MS }, { withSharedArtistList }] = await Promise.all([
     import('@/lib/self-hosted/sync/playlist-store'),
     import('@/lib/self-hosted/lidarr/resolve-tracks'),
     import('@/lib/self-hosted/lidarr/artist-list-cache'),
@@ -70,7 +63,7 @@ export const POST = async (request: Request): Promise<Response> => {
   const tracksByPosition = new Map(playlist.tracks.map((track) => [track.position, track]));
   const missingTracks = positions.flatMap((position) => {
     const track = tracksByPosition.get(position);
-    return track && isMissing(track) ? [track] : [];
+    return track && isMissingTrack(track) ? [track] : [];
   });
   let resolvedTracks: ResolvedTrack[];
   try {
@@ -87,7 +80,7 @@ export const POST = async (request: Request): Promise<Response> => {
   const requestedPositions = new Set(positions);
   warmIsrcCache(
     spotifyPlaylistId,
-    playlist.tracks.filter((track) => isMissing(track) && !requestedPositions.has(track.position)),
+    playlist.tracks.filter((track) => isMissingTrack(track) && !requestedPositions.has(track.position)),
     REVIEW_RETRY_BUDGET_MS
   ).catch((): void => undefined);
 

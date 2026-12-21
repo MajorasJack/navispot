@@ -10,6 +10,7 @@ import {
   parseRequestId,
   parseResolveBody,
   parseWaitBody,
+  parseWarmBody,
 } from './request-validation'
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
@@ -164,5 +165,22 @@ describe('parseCancelWaitBody', () => {
       ok: false,
       error: `trackKey must be at most ${MAX_TRACK_KEY_LENGTH} characters`,
     })
+  })
+})
+
+describe('parseWarmBody', () => {
+  it('accepts a playlist id, dropping unknown fields', () => {
+    const spotifyPlaylistId = randomText('playlist')
+
+    expect(parseWarmBody({ spotifyPlaylistId, positions: [1] })).toEqual({ ok: true, spotifyPlaylistId })
+  })
+
+  it.each([
+    ['spotifyPlaylistId is required', null],
+    ['spotifyPlaylistId is required', { spotifyPlaylistId: '' }],
+    ['spotifyPlaylistId is required', { spotifyPlaylistId: 7 }],
+    ['spotifyPlaylistId must be at most 200 characters', { spotifyPlaylistId: 'p'.repeat(201) }],
+  ])('refuses body %# with "%s"', (error, body) => {
+    expect(parseWarmBody(body)).toEqual({ ok: false, error })
   })
 })

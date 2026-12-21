@@ -88,6 +88,18 @@ export const resolveMissing = async (
   (await requestLidarrApi<{ results: ResolvedTrack[] }>('/api/sync/resolve', postJson(body, signal), accessCode)).results;
 
 /**
+ * Asks the server to warm up the review of a synced playlist's missing songs: it starts reading Lidarr's
+ * artist list and looking the songs up in MusicBrainz, so the review opened next starts sooner. The server
+ * answers before that work is done.
+ *
+ * Rejects with an error holding the server's message on a non-2xx answer, such as 404 for a playlist the
+ * server does not sync or 409 when Lidarr is not configured.
+ */
+export const warmReview = async (spotifyPlaylistId: string, accessCode: string): Promise<void> => {
+  await sendLidarrApi('/api/sync/warm', sendJson('POST', { spotifyPlaylistId }), accessCode);
+};
+
+/**
  * Stores the release requests the user confirmed, which the server then starts in Lidarr.
  *
  * At most 200 items per call. Rejects with an error holding the server's message on a
