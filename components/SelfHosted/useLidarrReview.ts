@@ -127,7 +127,8 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * in `waiting` when the server is already waiting for MusicBrainz to know them. A release Lidarr has downloaded
  * and is waiting to import is `waitingForImport`, and, like a blocked one, cannot be ticked.
  * `addToMusicBrainz` sends the already opened `tab` to the Harmony page for the song's Spotify album and starts
- * waiting for the song in its current mode, which moves it to `waiting`; when Spotify has no album for it, the
+ * waiting for the song in its current mode, which moves it to `waiting`. That mode is always `full-release`
+ * today: a song with no release has no row to switch, and a switch that finds nothing keeps the song's release; when Spotify has no album for it, the
  * tab is closed and the song is marked `hasNoSpotifyAlbum`. `undoWait` cancels a song's wait and puts it back in
  * `notFound`; it does nothing for a song the review has no track key for.
  * A song the server reports as no longer missing drops out of the review.

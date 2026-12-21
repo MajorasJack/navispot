@@ -314,7 +314,7 @@ describe('useLidarrReview', () => {
     });
   });
 
-  it('starts waiting for the song in its current mode', async () => {
+  it('starts waiting for a not-found song as a full release', async () => {
     getTrack.mockResolvedValue(spotifyTrackOn('album-1'));
     startWaitMock.mockResolvedValue(waitOn(playlistTrack(0)));
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
@@ -322,6 +322,20 @@ describe('useLidarrReview', () => {
     await act(() => result.current.addToMusicBrainz(0, fakeTab()));
 
     expect(startWaitMock).toHaveBeenCalledWith({ spotifyPlaylistId: 'playlist-1', position: 0, mode: 'full-release' }, 'secret-code', expect.any(AbortSignal));
+  });
+
+  it('starts waiting as a full release for a song found missing only after trying again', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValueOnce([busyOn(0)]).mockResolvedValueOnce([notFoundOn(0)]);
+    getTrack.mockResolvedValue(spotifyTrackOn('album-1'));
+    startWaitMock.mockResolvedValue(waitOn(playlistTrack(0)));
+    const { result } = renderReview();
+    await waitFor(() => expect(result.current.phase).toBe('ready'));
+    await act(() => result.current.retryBusy());
+
+    await act(() => result.current.addToMusicBrainz(0, fakeTab()));
+
+    expect(startWaitMock.mock.calls[0][0]).toEqual({ spotifyPlaylistId: 'playlist-1', position: 0, mode: 'full-release' });
   });
 
   it('moves the song to the waiting songs once the wait has started', async () => {
