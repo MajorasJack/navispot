@@ -45,7 +45,7 @@ const RATE_INTERVAL_MS = 1_000
 const MAXIMUM_RETRY_AFTER_MS = 10_000
 const RETRY_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000]
 const RETRY_BUDGET_MS = 30_000
-const RETRYABLE_STATUSES = new Set([502, 503, 504])
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504])
 const PAGE_SIZE = 100
 const MAXIMUM_PAGES = 5
 const ISRCS_PER_REQUEST = 25
@@ -157,7 +157,7 @@ const backoffFor = (retry: number): number => RETRY_BACKOFF_MS[Math.min(retry, R
 type Attempt = { response: Response } | { failure: unknown }
 
 /**
- * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 502, 503 or 504,
+ * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 500, 502, 503 or 504,
  * a network error or a timed out attempt until about thirty seconds have passed. Each retry backs off one,
  * two, four then eight seconds, or waits for `Retry-After` instead when that is longer and ten seconds or
  * less; every attempt still waits its turn in the rate queue. A retry whose wait would end past the

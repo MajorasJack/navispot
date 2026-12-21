@@ -27,7 +27,8 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * positions come back with an error saying the song is not missing or not in the playlist. Answers 200 with `{ results }` in the order
  * the positions were given, 400 for an invalid body or more than 20 positions, 404 when the playlist is not
  * synced, and 409 when Lidarr is not configured. A Lidarr failure is a per-song error, redacted, whose
- * `errorKind` says whether it is `temporary` (a busy or unreachable service) or `permanent`. The request's signal
+ * `errorKind` says whether it is `temporary` (a busy or unreachable service), `permanent`, or `not-missing` (the
+ * song is no longer missing or not in the playlist, so the review drops it). The request's signal
  * reaches every Lidarr and MusicBrainz call, so a caller that goes away stops the work; it is answered 499. The store
  * and resolver modules are loaded only once the request is authorised.
  */

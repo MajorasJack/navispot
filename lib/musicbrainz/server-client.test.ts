@@ -316,7 +316,7 @@ describe('musicbrainz server client', () => {
     })
 
     it('does not cache a failed lookup', async () => {
-      fetchMock.mockResolvedValueOnce(new Response('', { status: 500 })).mockResolvedValueOnce(searchResponse([]))
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 400 })).mockResolvedValueOnce(searchResponse([]))
       await client.lookupReleaseGroupsByIsrcs([firstIsrc]).catch((): void => undefined)
 
       const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
@@ -421,10 +421,20 @@ describe('musicbrainz server client', () => {
       await failure
     })
 
-    it('rejects with the status on a 500', async () => {
-      fetchMock.mockResolvedValue(new Response('', { status: 500 }))
+    it('rejects with the status on a 400', async () => {
+      fetchMock.mockResolvedValue(new Response('', { status: 400 }))
 
-      await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc])).rejects.toThrow('MusicBrainz responded with status 500')
+      await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc])).rejects.toThrow('MusicBrainz responded with status 400')
+    })
+
+    it('marks MusicBrainz answering 500 until the budget is spent as temporary', async () => {
+      fetchMock.mockImplementation(async () => new Response('', { status: 500 }))
+
+      const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      const failure = expect(lookup).rejects.toMatchObject({ name: 'MusicBrainzError', temporary: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
     })
 
     it('marks a 400 as a lasting failure', async () => {
@@ -598,12 +608,20 @@ describe('musicbrainz server client', () => {
       expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [1000] })
     })
 
-    it('does not retry a 500', async () => {
-      fetchMock.mockResolvedValue(new Response('', { status: 500 }))
+    it('retries a 500 like a 503', async () => {
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 500 })).mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [1000] })
+    })
+
+    it('does not retry a 400', async () => {
+      fetchMock.mockResolvedValue(new Response('', { status: 400 }))
 
       const { response } = await requestRecordingDelays()
 
-      expect({ status: (await response).status, calls: fetchMock.mock.calls.length }).toEqual({ status: 500, calls: 1 })
+      expect({ status: (await response).status, calls: fetchMock.mock.calls.length }).toEqual({ status: 400, calls: 1 })
     })
 
     it('retries a network error', async () => {
@@ -816,10 +834,10 @@ describe('musicbrainz server client', () => {
     })
 
     it('rejects when MusicBrainz responds with an error status', async () => {
-      fetchMock.mockResolvedValue(jsonResponse({}, { status: 500 }))
+      fetchMock.mockResolvedValue(jsonResponse({}, { status: 400 }))
 
       await expect(client.searchReleaseGroupsByRecording('Disgracing', 'Song')).rejects.toThrow(
-        'MusicBrainz responded with status 500',
+        'MusicBrainz responded with status 400',
       )
     })
 
@@ -867,7 +885,7 @@ describe('musicbrainz server client', () => {
       it('does not cache a failed search', async () => {
         const artist = randomName('Artist')
         const title = randomName('Song')
-        fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 500 })).mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+        fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 400 })).mockResolvedValueOnce(jsonResponse({ recordings: [] }))
 
         await expect(client.searchReleaseGroupsByRecording(artist, title)).rejects.toThrow()
         await vi.advanceTimersByTimeAsync(1000)
