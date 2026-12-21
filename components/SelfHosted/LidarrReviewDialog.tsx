@@ -27,6 +27,8 @@ export interface LidarrReviewDialogProps {
 
 const WAITING_FOR_IMPORT_LABEL = "Downloaded, waiting for import in Lidarr"
 
+const AUTO_RETRY_LABEL = "Some lookups were busy — trying them again…"
+
 const NO_SPOTIFY_ALBUM_TITLE = "Spotify has no album for this song"
 
 const NO_SPOTIFY_ALBUMS_TITLE = "Spotify has no album for these songs"
@@ -146,7 +148,11 @@ const UnresolvedList = ({ songs, renderAction }: UnresolvedListProps): React.JSX
 )
 
 const AlbumError = ({ error }: { error: string | null }): React.JSX.Element | null =>
-  error === null ? null : <span className="block text-red-700 dark:text-red-400">{error}</span>
+  error === null ? null : (
+    <span role="alert" className="block text-red-700 dark:text-red-400">
+      {error}
+    </span>
+  )
 
 interface NotFoundListProps {
   albums: NotFoundAlbum[]
@@ -194,7 +200,8 @@ const NotFoundList = ({ albums, renderAction }: NotFoundListProps): React.JSX.El
  * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
  * confirm which to request. Nothing is requested until Confirm is pressed. Songs whose lookup failed because
  * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again; the review also tries
- * them again once by itself a few seconds after the look-up, saying so meanwhile. A release Lidarr has
+ * them again once by itself a few seconds after the look-up, saying so meanwhile in a status region that stays
+ * mounted so screen readers announce it. A failed wait on an album is announced as an alert. A release Lidarr has
  * downloaded and is waiting to import cannot be requested, and links to Lidarr's queue. Songs not found are
  * grouped by album and first artist, and each album gets one Add to MusicBrainz, which opens Harmony in a new
  * tab and moves its songs to Waiting for MusicBrainz, where Undo puts each back; a song whose wait could not be
@@ -331,11 +338,9 @@ export function LidarrReviewDialog({
               </div>
             </div>
           )}
-          {review.isRetryingAutomatically && (
-            <p aria-live="polite" className="text-sm text-zinc-600 dark:text-zinc-400">
-              Some lookups were busy — trying them again…
-            </p>
-          )}
+          <p role="status" className="text-sm text-zinc-600 dark:text-zinc-400 empty:m-0">
+            {review.isRetryingAutomatically ? AUTO_RETRY_LABEL : ""}
+          </p>
           {review.error !== null && (
             <p
               role="alert"

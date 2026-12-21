@@ -428,13 +428,22 @@ describe('LidarrReviewDialog', () => {
     });
   });
 
-  it('says it is trying the busy songs again while it waits to', async () => {
+  it('announces that it is trying the busy songs again in a status region it keeps mounted', async () => {
     fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
-    resolveMock.mockResolvedValue([busy(0)]);
-
+    const firstLookUp = Promise.withResolvers<ResolvedTrack[]>();
+    resolveMock.mockReturnValueOnce(firstLookUp.promise).mockReturnValue(new Promise(() => {}));
     renderDialog();
+    await screen.findByText('Looking up 0 of 1 song…');
+    const status = screen.getByRole('status');
+    const textWhileResolving = status.textContent;
 
-    expect(await screen.findByText('Some lookups were busy — trying them again…')).toBeTruthy();
+    await act(async () => firstLookUp.resolve([busy(0)]));
+
+    expect({
+      textWhileResolving,
+      sameRegion: screen.getByRole('status') === status,
+      textAfter: status.textContent,
+    }).toEqual({ textWhileResolving: '', sameRegion: true, textAfter: 'Some lookups were busy — trying them again…' });
   });
 
   it('shows Try again for songs still busy after trying them again by itself', async () => {
@@ -514,6 +523,28 @@ describe('LidarrReviewDialog', () => {
         notFound: false,
         waiting: true,
       });
+    });
+
+    it("announces a failed wait as an alert inside the album", async () => {
+      harmonyTab();
+      getTrack.mockResolvedValue({ id: 'track-0', name: 'Song 0', artists: [], album: { id: 'album-x', name: 'Night Drive' }, duration_ms: 1000, external_ids: {} });
+      startWaitMock.mockRejectedValue(new Error('Song is not missing'));
+      const album = await renderAlbum([onNightDrive(0), onNightDrive(1)]);
+
+      fireEvent.click(within(album).getByRole('button', { name: 'Add to MusicBrainz' }));
+
+      expect((await within(album).findByRole('alert')).textContent).toBe('Song 0: Song is not missing. Song 1: Song is not missing');
+    });
+
+    it("announces a failed wait as an alert for a song alone on its album", async () => {
+      harmonyTab();
+      getTrack.mockResolvedValue({ id: 'track-0', name: 'Song 0', artists: [], album: { id: 'album-x', name: 'Album 0' }, duration_ms: 1000, external_ids: {} });
+      startWaitMock.mockRejectedValue(new Error('Song is not missing'));
+      const section = await renderNotFound(playlistTrack(0));
+
+      fireEvent.click(within(section).getByRole('button', { name: 'Add to MusicBrainz' }));
+
+      expect((await within(section).findByRole('alert')).textContent).toBe('Song 0: Song is not missing');
     });
 
     it('disables Add to MusicBrainz for an album where no song has a Spotify track id', async () => {
