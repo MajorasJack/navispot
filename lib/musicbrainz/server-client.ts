@@ -37,6 +37,7 @@ const RATE_INTERVAL_MS = 1_000
 const MAXIMUM_RETRY_AFTER_MS = 10_000
 const RETRY_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000]
 const RETRY_BUDGET_MS = 30_000
+const RETRYABLE_STATUSES = new Set([502, 503, 504])
 const PAGE_SIZE = 100
 const MAXIMUM_PAGES = 5
 const ISRCS_PER_REQUEST = 25
@@ -69,15 +70,36 @@ const sleep = (durationMs: number, signal?: AbortSignal): Promise<void> =>
     signal?.addEventListener('abort', abort, { once: true })
   })
 
-export const createRateQueue = (intervalMs: number): (<T>(task: () => Promise<T>) => Promise<T>) => {
+/**
+ * A failed MusicBrainz request. `temporary` is true when MusicBrainz was busy or could not be reached,
+ * so trying again later may work, and false for an answer that will not change, such as a 400.
+ */
+export class MusicBrainzError extends Error {
+  readonly temporary: boolean
+
+  constructor(message: string, temporary: boolean, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'MusicBrainzError'
+    this.temporary = temporary
+  }
+}
+
+/**
+ * Creates a queue that starts tasks one at a time, at least `intervalMs` apart. A task whose signal is
+ * aborted before it starts rejects with the abort and does not use up a slot.
+ */
+export const createRateQueue = (
+  intervalMs: number,
+): (<T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T>) => {
   let tail: Promise<unknown> = Promise.resolve()
   let nextStartAt = 0
 
-  return <T>(task: () => Promise<T>): Promise<T> => {
+  return <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     const result = tail.then(async (): Promise<T> => {
+      signal?.throwIfAborted()
       const waitMs = nextStartAt - Date.now()
       if (waitMs > 0) {
-        await sleep(waitMs)
+        await sleep(waitMs, signal)
       }
       nextStartAt = Date.now() + intervalMs
 
@@ -105,7 +127,7 @@ const buildSearchUrl = (isrcs: string[], offset: number): string =>
   `${MUSICBRAINZ_BASE_URL}/recording?query=${encodeURIComponent(isrcs.map((isrc) => `isrc:${isrc}`).join(' OR '))}&limit=${PAGE_SIZE}&offset=${offset}&fmt=json`
 
 const fetchSearch = (url: string, signal?: AbortSignal): Promise<Response> =>
-  enqueueRequest(() => {
+  enqueueRequest((): Promise<Response> => {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 
     return fetch(url, {
@@ -113,7 +135,7 @@ const fetchSearch = (url: string, signal?: AbortSignal): Promise<Response> =>
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       cache: 'no-store',
     })
-  })
+  }, signal)
 
 const retryAfterMs = (response: Response): number | null => {
   const header = response.headers.get('Retry-After')?.trim() ?? ''
@@ -127,12 +149,12 @@ const backoffFor = (retry: number): number => RETRY_BACKOFF_MS[Math.min(retry, R
 type Attempt = { response: Response } | { failure: unknown }
 
 /**
- * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 503, a network
- * error or a timed out attempt until about thirty seconds have passed. Each retry backs off one, two,
- * four then eight seconds, or waits for `Retry-After` instead when that is longer and ten seconds or
+ * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 502, 503 or 504,
+ * a network error or a timed out attempt until about thirty seconds have passed. Each retry backs off one,
+ * two, four then eight seconds, or waits for `Retry-After` instead when that is longer and ten seconds or
  * less; every attempt still waits its turn in the rate queue. A retry whose wait would end past the
- * budget is not made: the last 503 throws "MusicBrainz is unavailable" and the last network error is
- * rethrown. An abort from the caller's signal, including during a wait, rejects at once without
+ * budget is not made: a temporary `MusicBrainzError` is thrown, "MusicBrainz is unavailable" after a busy
+ * status or the last network error's message. Any other status is returned. An abort from the caller's signal, including during a wait, rejects at once without
  * retrying. `delay` is injectable for tests.
  */
 export const requestWithRetry = async (
@@ -149,7 +171,7 @@ export const requestWithRetry = async (
       (failure: unknown): Attempt => ({ failure }),
     )
     signal?.throwIfAborted()
-    if ('response' in attempt && attempt.response.status !== 503) return attempt.response
+    if ('response' in attempt && !RETRYABLE_STATUSES.has(attempt.response.status)) return attempt.response
 
     const waitMs = Math.max(
       'response' in attempt ? (retryAfterMs(attempt.response) ?? 0) : 0,
@@ -157,8 +179,14 @@ export const requestWithRetry = async (
     )
     if ('response' in attempt) await attempt.response.body?.cancel()
     if (Date.now() - startedAt + waitMs > RETRY_BUDGET_MS) {
-      if ('failure' in attempt) throw attempt.failure
-      throw new Error(UNAVAILABLE_MESSAGE)
+      if ('failure' in attempt) {
+        throw new MusicBrainzError(
+          attempt.failure instanceof Error ? attempt.failure.message : UNAVAILABLE_MESSAGE,
+          true,
+          { cause: attempt.failure },
+        )
+      }
+      throw new MusicBrainzError(UNAVAILABLE_MESSAGE, true)
     }
 
     await delay(waitMs, signal)
@@ -175,11 +203,11 @@ const readSearch = async (url: string, signal?: AbortSignal): Promise<MbRecordin
     return { count: 0, recordings: [] }
   }
   if (!response.ok) {
-    throw new Error(response.status === 503 ? UNAVAILABLE_MESSAGE : `MusicBrainz responded with status ${response.status}`)
+    throw new MusicBrainzError(`MusicBrainz responded with status ${response.status}`, false)
   }
 
   return (await response.json().catch((): never => {
-    throw new Error('MusicBrainz returned an unreadable response')
+    throw new MusicBrainzError('MusicBrainz returned an unreadable response', false)
   })) as MbRecordingSearchResponse
 }
 

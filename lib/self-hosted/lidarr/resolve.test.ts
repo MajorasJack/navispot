@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, type Mock } from 'vitest'
-import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
+import { MusicBrainzError, type MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import { LidarrError, type LidarrAlbum, type LidarrAlbumLookup, type SongToResolve } from './types'
 import { prefetchIsrcLookup, resolveSong } from './resolve'
 
@@ -73,7 +73,7 @@ describe('resolveSong', () => {
 
   it('falls back to text search when the ISRC lookup throws', async () => {
     const lookupAlbums = vi.fn().mockResolvedValue([buildAlbum()])
-    const lookupIsrc = vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable'))
+    const lookupIsrc = vi.fn().mockRejectedValue(new MusicBrainzError('MusicBrainz is unavailable', true))
 
     const result = await resolveSong(buildSong(), { lidarr: buildLidarr(lookupAlbums), lookupIsrc })
 
@@ -386,7 +386,7 @@ describe('resolveSong MusicBrainz fallback', () => {
   })
 
   it('reports no release with an error when the MusicBrainz search fails', async () => {
-    const searchRecordings = vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable'))
+    const searchRecordings = vi.fn().mockRejectedValue(new MusicBrainzError('MusicBrainz is unavailable', true))
 
     const result = await resolveSong(song, { lidarr: buildLidarr(textMissThen([])), lookupIsrc: vi.fn(), searchRecordings })
 
@@ -403,7 +403,7 @@ describe('resolveSong MusicBrainz fallback', () => {
 
 describe('resolveSong after a failed ISRC lookup', () => {
   const isrcSong = buildSong({ isrc: 'USYBL1300902', artist: 'Datsik', album: 'Let It Burn', title: 'Scum' })
-  const failedIsrc = vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable'))
+  const failedIsrc = vi.fn().mockRejectedValue(new MusicBrainzError('MusicBrainz is unavailable', true))
 
   it('reports MusicBrainz as busy when the later stages find nothing', async () => {
     const result = await resolveSong(isrcSong, {
@@ -478,6 +478,16 @@ describe('resolveSong after a failed ISRC lookup', () => {
     expect(result).toMatchObject({ foundBy: 'text', release: { foreignAlbumId: 'text-group' } })
   })
 
+  it('treats a lasting ISRC lookup failure as no match rather than busy', async () => {
+    const result = await resolveSong(isrcSong, {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
+      lookupIsrc: vi.fn().mockRejectedValue(new MusicBrainzError('MusicBrainz responded with status 400', false)),
+      searchRecordings: vi.fn().mockResolvedValue([]),
+    })
+
+    expect(result).toEqual({ key: 'song-1', release: null, foundBy: null, fellBackToAlbum: false })
+  })
+
   it('reports a plain not-found for a song without an ISRC failure', async () => {
     const result = await resolveSong(isrcSong, {
       lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
@@ -486,6 +496,23 @@ describe('resolveSong after a failed ISRC lookup', () => {
     })
 
     expect(result).toEqual({ key: 'song-1', release: null, foundBy: null, fellBackToAlbum: false })
+  })
+})
+
+describe('resolveSong recording search failures', () => {
+  const song = buildSong({ isrc: undefined, artist: 'Disgracing', album: 'Abyss', title: 'Hollow' })
+
+  it.each([
+    new MusicBrainzError('MusicBrainz responded with status 400', false),
+    new MusicBrainzError('MusicBrainz returned an unreadable response', false),
+  ])('reports a lasting MusicBrainz failure as permanent: $message', async (failure) => {
+    const result = await resolveSong(song, {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
+      lookupIsrc: vi.fn(),
+      searchRecordings: vi.fn().mockRejectedValue(failure),
+    })
+
+    expect(result).toMatchObject({ error: 'MusicBrainz returned an unexpected response', errorKind: 'permanent' })
   })
 })
 
@@ -525,14 +552,14 @@ describe('prefetchIsrcLookup', () => {
   })
 
   it('rejects every lookup when the batch fails', async () => {
-    const lookupIsrc = prefetchIsrcLookup([buildSong()], vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable')))
+    const lookupIsrc = prefetchIsrcLookup([buildSong()], vi.fn().mockRejectedValue(new MusicBrainzError('MusicBrainz is unavailable', true)))
 
     await expect(lookupIsrc('GBAYE0601498')).rejects.toThrow('MusicBrainz is unavailable')
   })
 
   it('falls back to text search for a song whose batch lookup failed', async () => {
     const lookupAlbums = vi.fn().mockResolvedValue([buildAlbum()])
-    const lookupIsrc = prefetchIsrcLookup([buildSong()], vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable')))
+    const lookupIsrc = prefetchIsrcLookup([buildSong()], vi.fn().mockRejectedValue(new MusicBrainzError('MusicBrainz is unavailable', true)))
 
     const result = await resolveSong(buildSong(), { lidarr: buildLidarr(lookupAlbums), lookupIsrc })
 

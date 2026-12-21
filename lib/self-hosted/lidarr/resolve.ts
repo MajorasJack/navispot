@@ -1,5 +1,5 @@
 import 'server-only'
-import { normaliseIsrc, type MbReleaseGroup } from '@/lib/musicbrainz/server-client'
+import { MusicBrainzError, normaliseIsrc, type MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import { buildSearchTerms, pickLidarrAlbum, pickReleaseGroup, type SearchStage } from './release-selection'
 import {
   LidarrError,
@@ -41,8 +41,13 @@ interface StageOutcome {
 const UNEXPECTED_RESPONSE_MESSAGE = 'Lidarr returned an unexpected response'
 const METADATA_SERVER_BUSY_MESSAGE = "Lidarr's metadata server is busy — try again"
 const MUSICBRAINZ_BUSY_MESSAGE = 'MusicBrainz is busy — try again'
+const MUSICBRAINZ_UNEXPECTED_MESSAGE = 'MusicBrainz returned an unexpected response'
 
 class MusicBrainzSearchError extends Error {}
+
+class MusicBrainzUnexpectedError extends Error {}
+
+const isMusicBrainzBusy = (error: unknown): boolean => error instanceof MusicBrainzError && error.temporary
 
 const RELEASE_TYPES: Record<string, ReleaseType> = {
   album: 'Album',
@@ -84,6 +89,7 @@ const permanent = (error: string): Failure => ({ error, errorKind: 'permanent' }
 
 const failureFor = (error: unknown): Failure => {
   if (error instanceof MusicBrainzSearchError) return temporary(MUSICBRAINZ_BUSY_MESSAGE)
+  if (error instanceof MusicBrainzUnexpectedError) return permanent(MUSICBRAINZ_UNEXPECTED_MESSAGE)
   if (error instanceof LidarrError) {
     if (error.kind === 'unauthorised') return permanent("Lidarr rejected NaviSpot's API key")
     if (error.kind === 'unreachable') return temporary('Lidarr could not be reached')
@@ -113,18 +119,27 @@ const findByReleaseGroup = async (
 const isTemporary = (error: unknown): boolean => failureFor(error).errorKind === 'temporary'
 
 /**
- * Looks the song up by its ISRC. A temporary failure does not stop the later stages, so it is
- * returned for reporting when they find nothing either; any other failure counts as no match.
+ * Looks the song up by its ISRC. A temporary failure (MusicBrainz or Lidarr busy) does not stop the
+ * later stages, so it is returned for reporting when they find nothing either; any other failure
+ * counts as no match.
  */
 const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<StageOutcome> => {
   const { lookupIsrc, signal } = dependencies
   if (!song.isrc) return { found: null }
 
-  const groups = await lookupIsrc(song.isrc).catch((error: unknown): null => {
-    if (signal?.aborted) throw error
-    return null
-  })
-  if (groups === null) return { found: null, temporaryFailure: new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE) }
+  const lookup = await lookupIsrc(song.isrc).then(
+    (groups) => ({ groups }),
+    (error: unknown): { failure: unknown } => {
+      if (signal?.aborted) throw error
+      return { failure: error }
+    },
+  )
+  if ('failure' in lookup) {
+    return isMusicBrainzBusy(lookup.failure)
+      ? { found: null, temporaryFailure: new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE) }
+      : { found: null }
+  }
+  const { groups } = lookup
 
   try {
     return { found: await findByReleaseGroup(groups, song, dependencies) }
@@ -136,8 +151,9 @@ const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencie
 
 /**
  * Searches MusicBrainz recordings by artist and title, for artists Lidarr's text search has not
- * indexed, and confirms the chosen release group with Lidarr. A failed MusicBrainz search is
- * raised as a `MusicBrainzSearchError`.
+ * indexed, and confirms the chosen release group with Lidarr. A MusicBrainz search that failed
+ * because MusicBrainz was busy is raised as a `MusicBrainzSearchError`, any other failure as a
+ * `MusicBrainzUnexpectedError`.
  */
 const findByRecording = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<Found | null> => {
   const { searchRecordings, signal } = dependencies
@@ -145,7 +161,8 @@ const findByRecording = async (song: SongToResolve, dependencies: ResolverDepend
 
   const groups = await searchRecordings(song.artist, song.title, signal).catch((error: unknown): never => {
     if (signal?.aborted) throw error
-    throw new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE)
+    if (isMusicBrainzBusy(error)) throw new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE)
+    throw new MusicBrainzUnexpectedError(MUSICBRAINZ_UNEXPECTED_MESSAGE)
   })
 
   return findByReleaseGroup(groups, song, dependencies)
