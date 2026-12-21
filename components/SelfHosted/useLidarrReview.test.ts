@@ -407,6 +407,14 @@ describe('useLidarrReview', () => {
     expect({ waiting: result.current.waiting, notFound: result.current.notFound.map((song) => song.position) }).toEqual({ waiting: [], notFound: [0] });
   });
 
+  it('does not cancel any wait on undo for a song without a track key', async () => {
+    const { result } = await renderNotFoundReview([playlistTrack(0)]);
+
+    await act(() => result.current.undoWait(99));
+
+    expect(cancelWaitMock).not.toHaveBeenCalled();
+  });
+
   it('keeps the song waiting and shows the error when undo fails', async () => {
     const tracks = [playlistTrack(0)];
     fetchWaitsMock.mockResolvedValue([waitOn(tracks[0])]);

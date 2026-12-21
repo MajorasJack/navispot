@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openDatabase } from '@/lib/self-hosted/store/database'
 import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseMode, ResolvedTrack, SnapshotTrack, TrackState } from '@/lib/self-hosted/sync/types'
+import type { LidarrAlbum } from './types'
 import type { LidarrClient } from './client'
+import { createFakeLidarr } from './fake-lidarr'
 import * as resolveTracksModule from './resolve-tracks'
 import { listWaits, startWait, WAIT_LIFETIME_MS, type ListedWait } from './wait-store'
 import { createWaitTick, WAIT_BATCH_SIZE } from './wait-tick'
@@ -161,6 +163,42 @@ describe('createWaitTick', () => {
 
     expect(readWait(trackKey)).toMatchObject({ checks: 1, lastError: blockedReason })
     expect(countRequests()).toBe(0)
+  })
+
+  it('records a check without requesting when Lidarr has downloaded the release and failed to import it', async () => {
+    const isrc = `GBABC${String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0')}`
+    const track = { ...buildTrack(), isrc }
+    savePlaylist([track])
+    startWait(database, track.trackKey, 'full-release', STARTED_AT)
+    const foreignAlbumId = randomText('release-group')
+    const fakeLidarr = createFakeLidarr({
+      releases: [{ foreignAlbumId, title: track.album, artistName: track.artists[0], trackCount: 10 }],
+      now: () => NOW,
+    })
+    const [catalogueAlbum] = await fakeLidarr.client.lookupAlbums(`lidarr:${foreignAlbumId}`)
+    const { id: albumId } = await fakeLidarr.client.addAlbum(catalogueAlbum as LidarrAlbum, { rootFolderPath: '/music', qualityProfileId: 1, metadataProfileId: 1 })
+    fakeLidarr.grabAgain(albumId as number)
+    fakeLidarr.failImport(albumId as number, 'Album duration is 0')
+    const resolveTracks = resolveTracksModule.resolveTracks
+    vi.spyOn(resolveTracksModule, 'resolveTracks').mockImplementation((dependencies, tracks, mode, signal) =>
+      resolveTracks(
+        {
+          ...dependencies,
+          lookupIsrcs: async () => new Map([[isrc, [{ id: foreignAlbumId, title: track.album, primaryType: 'Album' as const }]]]),
+          searchRecordings: async () => [],
+        },
+        tracks,
+        mode,
+        signal,
+      ),
+    )
+
+    await runTick(fakeLidarr.client)
+
+    expect({ wait: readWait(track.trackKey), requests: countRequests() }).toEqual({
+      wait: expect.objectContaining({ checks: 1, lastError: 'Downloaded, waiting for import in Lidarr' }),
+      requests: 0,
+    })
   })
 
   it('records a check instead of removing the wait when no song could be linked', async () => {

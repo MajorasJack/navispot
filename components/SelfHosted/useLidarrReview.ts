@@ -129,7 +129,7 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * `addToMusicBrainz` sends the already opened `tab` to the Harmony page for the song's Spotify album and starts
  * waiting for the song in its current mode, which moves it to `waiting`; when Spotify has no album for it, the
  * tab is closed and the song is marked `hasNoSpotifyAlbum`. `undoWait` cancels a song's wait and puts it back in
- * `notFound`.
+ * `notFound`; it does nothing for a song the review has no track key for.
  * A song the server reports as no longer missing drops out of the review.
  * `switchMode` re-resolves one row's songs in the other mode and regroups
  * them; a song the new mode finds no release for keeps its current release and the reason is shown in `error`.
@@ -401,6 +401,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
   const undoWait = useCallback(
     async (position: number): Promise<void> => {
       const { trackKey } = songFor(position)
+      if (trackKey === "") return
       const { signal } = controllerRef.current
       setError(null)
       setUpdatingWaitPositions((current) => withItem(current, position))

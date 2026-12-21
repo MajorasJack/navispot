@@ -32,6 +32,9 @@ type WaitTrack = ReturnType<typeof findWaitTracks>[number]
 
 type RequestableRelease = NonNullable<ResolvedTrack['release']>
 
+/** Recorded as a check's reason when Lidarr has downloaded the release and is waiting to import it, or failed to. */
+export const WAITING_FOR_IMPORT_REASON = 'Downloaded, waiting for import in Lidarr'
+
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const groupByPlaylist = (tracks: WaitTrack[]): Map<string, WaitTrack[]> =>
@@ -48,8 +51,8 @@ const groupByPlaylist = (tracks: WaitTrack[]): Map<string, WaitTrack[]> =>
  *
  * - a wait whose song is no longer `not-found` or `unavailable` in any playlist, or that has lasted
  *   its 30 days, is removed without resolving;
- * - otherwise the first waiting track is resolved in the wait's mode. A release found, and not
- *   blocked by an artist name clash, is requested for the song in every playlist it waits in and
+ * - otherwise the first waiting track is resolved in the wait's mode. A release found, not blocked
+ *   by an artist name clash and not downloaded and waiting for import in Lidarr, is requested for the song in every playlist it waits in and
  *   the wait is removed; when no song could be linked a check is recorded instead;
  * - a busy or unreachable service defers the wait by 15 minutes without counting a check;
  * - anything else, including an unexpected error, records a check with the reason, redacted.
@@ -99,10 +102,12 @@ export const createWaitTick =
       if (resolved === undefined) return recordCheck(wait, null)
 
       const { release, error, errorKind } = resolved
-      if (release !== null && release.blockedReason === undefined) return requestRelease(wait, tracks, release)
+      if (release !== null && release.blockedReason === undefined && !release.waitingForImport) {
+        return requestRelease(wait, tracks, release)
+      }
       if (errorKind === 'temporary') return deferWait(database, wait.trackKey, BUSY_RETRY_MS, now)
 
-      recordCheck(wait, error ?? release?.blockedReason ?? null)
+      recordCheck(wait, error ?? release?.blockedReason ?? (release?.waitingForImport ? WAITING_FOR_IMPORT_REASON : null))
     }
 
     for (const wait of findDueWaits(database, now, WAIT_BATCH_SIZE)) {
