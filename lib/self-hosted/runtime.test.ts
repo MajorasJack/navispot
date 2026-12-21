@@ -42,6 +42,7 @@ const enabledConfig = (dataDir: string): SelfHostedConfig => ({
     password: Math.random().toString(36),
   },
   lidarr: null,
+  harmonyUrl: 'https://harmony.test',
   accessCode: `code-${Math.random().toString(36).slice(2)}-access`,
   dataDir,
   trustProxy: false,

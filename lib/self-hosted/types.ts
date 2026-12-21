@@ -7,11 +7,14 @@ export interface NavidromeCheck {
   error?: string;
 }
 
-export interface LidarrCheck {
+export interface ConnectionCheck {
   reachable: boolean;
+  error?: string;
+}
+
+export interface LidarrCheck extends ConnectionCheck {
   authorised: boolean;
   version?: string;
-  error?: string;
 }
 
 export type SelfHostedStatus =
@@ -21,8 +24,11 @@ export type SelfHostedStatus =
       checks?: {
         navidrome: NavidromeCheck;
         lidarr: LidarrCheck | null;
+        harmony: ConnectionCheck;
         store: { ok: boolean; error?: string };
       };
+      lidarrUrl?: string | null;
+      harmonyUrl?: string;
     };
 
 export const CHECK_TIMEOUT_MS = 10_000;

@@ -1,6 +1,6 @@
 import 'server-only';
 import type { LidarrConnection, NavidromeConnection } from './config';
-import { CHECK_TIMEOUT_MS, type LidarrCheck, type NavidromeCheck } from './types';
+import { CHECK_TIMEOUT_MS, type ConnectionCheck, type LidarrCheck, type NavidromeCheck } from './types';
 
 const NAVIDROME_UNREACHABLE: NavidromeCheck = {
   reachable: false,
@@ -105,4 +105,21 @@ export const checkLidarr = async (
   return typeof version === 'string'
     ? { reachable: true, authorised: true, version }
     : { reachable: true, authorised: true };
+};
+
+/**
+ * Fetches Harmony's home page and reports whether it answered with a success or a redirect.
+ * Redirects are not followed. A network failure, timeout or error status counts as unreachable.
+ * Upstream bodies are never returned.
+ */
+export const checkHarmony = async (
+  harmonyUrl: string,
+  signal: AbortSignal = AbortSignal.timeout(CHECK_TIMEOUT_MS),
+): Promise<ConnectionCheck> => {
+  const response = await fetch(`${harmonyUrl}/`, { method: 'GET', redirect: 'manual', signal }).catch((): null => null);
+
+  if (!response) return { reachable: false, error: 'Harmony could not be reached' };
+  if (response.status >= 200 && response.status < 400) return { reachable: true };
+
+  return { reachable: false, error: `Harmony answered with an error (HTTP ${response.status})` };
 };

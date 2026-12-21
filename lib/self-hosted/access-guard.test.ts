@@ -9,6 +9,7 @@ const enabledConfig: SelfHostedConfig = {
   enabled: true,
   navidrome: { url: 'http://navidrome.local', username: 'user', password: 'secret-password' },
   lidarr: null,
+  harmonyUrl: 'https://harmony.test',
   accessCode,
   dataDir: '/tmp/data',
   trustProxy: false,

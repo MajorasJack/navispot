@@ -58,6 +58,14 @@ export function SelfHostedSettings({
         ? null
         : (checks.lidarr.error ?? "Lidarr check failed.")
 
+  const harmonyMessage = !checks || checks.harmony.reachable
+    ? null
+    : (checks.harmony.error ?? "Harmony check failed.")
+
+  const harmonyLabel = status.harmonyUrl
+    ? `Harmony (${new URL(status.harmonyUrl).host})`
+    : "Harmony"
+
   const storeMessage = !checks || checks.store.ok
     ? null
     : `NaviSpot cannot write to its data folder: ${checks.store.error ?? "unknown error"}`
@@ -82,6 +90,7 @@ export function SelfHostedSettings({
         <ul className="space-y-3">
           <CheckRow label="Navidrome" message={navidromeMessage} />
           <CheckRow label="Lidarr" message={lidarrMessage} />
+          <CheckRow label={harmonyLabel} message={harmonyMessage} />
           <CheckRow label="Data folder" message={storeMessage} />
         </ul>
       ) : (

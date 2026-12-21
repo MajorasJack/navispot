@@ -1,7 +1,7 @@
 // @vitest-environment node
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { readSelfHostedConfig } from './config';
+import { HARMONY_DEFAULT_URL, readSelfHostedConfig } from './config';
 
 const validEnv = {
   NAVIDROME_URL: 'http://navidrome:4533',
@@ -51,10 +51,35 @@ describe('readSelfHostedConfig', () => {
       enabled: true,
       navidrome: { url: 'http://navidrome:4533', username: 'jack', password: 'secret' },
       lidarr: null,
+      harmonyUrl: HARMONY_DEFAULT_URL,
       accessCode: 'a-long-access-code',
       dataDir: path.join('/app', 'data'),
       trustProxy: false,
     });
+  });
+
+  it('defaults the Harmony URL to the public Harmony instance', () => {
+    const config = readSelfHostedConfig(validEnv);
+
+    expect(config.enabled && config.harmonyUrl).toBe('https://harmony.pulsewidth.org.uk');
+  });
+
+  it('strips trailing slashes from HARMONY_URL', () => {
+    const config = readSelfHostedConfig({ ...validEnv, HARMONY_URL: ' https://harmony.example.test// ' });
+
+    expect(config.enabled && config.harmonyUrl).toBe('https://harmony.example.test');
+  });
+
+  it('returns a problem when HARMONY_URL is not https', () => {
+    const config = readSelfHostedConfig({ ...validEnv, HARMONY_URL: 'http://harmony.example.test' });
+
+    expect(config).toEqual({ enabled: false, problem: 'HARMONY_URL must be an https URL.' });
+  });
+
+  it('returns a problem when HARMONY_URL is not a URL', () => {
+    const config = readSelfHostedConfig({ ...validEnv, HARMONY_URL: 'not a url' });
+
+    expect(config).toEqual({ enabled: false, problem: 'HARMONY_URL must be an https URL.' });
   });
 
   it('enables Lidarr only when both LIDARR_URL and LIDARR_API_KEY are set', () => {
@@ -117,6 +142,7 @@ describe('readSelfHostedConfig', () => {
         apiKey: 'key',
         preferences: { rootFolder: '/music', qualityProfile: 'Lossless', metadataProfile: 'Standard' },
       },
+      harmonyUrl: HARMONY_DEFAULT_URL,
       accessCode: 'a-long-access-code',
       dataDir: '/var/lib/navispot',
       trustProxy: false,

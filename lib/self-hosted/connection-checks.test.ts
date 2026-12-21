@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LidarrConnection, NavidromeConnection } from './config';
-import { checkLidarr, checkNavidrome } from './connection-checks';
+import { checkHarmony, checkLidarr, checkNavidrome } from './connection-checks';
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`;
 
@@ -199,5 +199,54 @@ describe('checkLidarr', () => {
     const serialisedResults = JSON.stringify(results);
     expect(serialisedResults).not.toContain(navidrome.password);
     expect(serialisedResults).not.toContain(lidarr.apiKey);
+  });
+});
+
+describe('checkHarmony', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports Harmony reachable on a successful response', async () => {
+    const fetchMock = stubFetch(async () => new Response('<html></html>', { status: 200 }));
+
+    const result = await checkHarmony('https://harmony.test');
+
+    expect(result).toEqual({ reachable: true });
+    expect(fetchMock).toHaveBeenCalledWith('https://harmony.test/', expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('reports Harmony reachable on a redirect', async () => {
+    stubFetch(async () => new Response(null, { status: 302, headers: { Location: '/home' } }));
+
+    const result = await checkHarmony('https://harmony.test');
+
+    expect(result).toEqual({ reachable: true });
+  });
+
+  it('reports Harmony unreachable on a server error', async () => {
+    stubFetch(async () => new Response('Bad Gateway', { status: 502 }));
+
+    const result = await checkHarmony('https://harmony.test');
+
+    expect(result).toEqual({ reachable: false, error: 'Harmony answered with an error (HTTP 502)' });
+  });
+
+  it('reports Harmony unreachable on a network error', async () => {
+    stubFetch(async () => {
+      throw new TypeError('fetch failed');
+    });
+
+    const result = await checkHarmony('https://harmony.test');
+
+    expect(result).toEqual({ reachable: false, error: 'Harmony could not be reached' });
+  });
+
+  it('reports Harmony unreachable when the request times out', async () => {
+    stubFetch(neverResolvingFetch);
+
+    const result = await checkHarmony('https://harmony.test', AbortSignal.timeout(5));
+
+    expect(result).toEqual({ reachable: false, error: 'Harmony could not be reached' });
   });
 });

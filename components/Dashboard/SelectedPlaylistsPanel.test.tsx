@@ -41,7 +41,7 @@ const selfHosted = (lidarr: LidarrCheck | null): ServerSyncAvailability => ({
   isAvailable: true,
   status: {
     enabled: true,
-    checks: { navidrome: { reachable: true, authenticated: true, admin: true }, lidarr, store: { ok: true } },
+    checks: { navidrome: { reachable: true, authenticated: true, admin: true }, lidarr, harmony: { reachable: true }, store: { ok: true } },
   },
 });
 

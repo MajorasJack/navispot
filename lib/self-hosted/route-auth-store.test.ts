@@ -35,6 +35,7 @@ describe('authoriseSelfHostedRequest with an unavailable store', () => {
       enabled: true,
       navidrome: { url: 'http://navidrome.test', username: randomText('user'), password },
       lidarr: null,
+      harmonyUrl: 'https://harmony.test',
       accessCode,
       dataDir: path.join(regularFile, password),
       trustProxy: false,

@@ -1,5 +1,5 @@
 import { readSelfHostedConfig } from '@/lib/self-hosted/config';
-import { checkLidarr, checkNavidrome } from '@/lib/self-hosted/connection-checks';
+import { checkHarmony, checkLidarr, checkNavidrome } from '@/lib/self-hosted/connection-checks';
 import { verifyAccessCode } from '@/lib/self-hosted/route-auth';
 import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
 import type { SelfHostedStatus } from '@/lib/self-hosted/types';
@@ -16,9 +16,10 @@ const disabledStatus = (): SelfHostedStatus => {
 
 const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHostedStatus> => {
   const { config, storeError } = selfHostedRuntime;
-  const [navidrome, lidarr] = await Promise.all([
+  const [navidrome, lidarr, harmony] = await Promise.all([
     checkNavidrome(config.navidrome),
     config.lidarr ? checkLidarr(config.lidarr) : Promise.resolve(null),
+    checkHarmony(config.harmonyUrl),
   ]);
 
   return {
@@ -26,14 +27,18 @@ const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHost
     checks: {
       navidrome,
       lidarr,
+      harmony,
       store: storeError === null ? { ok: true } : { ok: false, error: storeError },
     },
+    lidarrUrl: config.lidarr?.url ?? null,
+    harmonyUrl: config.harmonyUrl,
   };
 };
 
 /**
  * Reports whether self-hosted mode is on and, for a request with a valid access code,
- * the results of the Navidrome, Lidarr and store checks.
+ * the results of the Navidrome, Lidarr, Harmony and store checks plus the Lidarr and Harmony base URLs
+ * (never the Lidarr API key).
  *
  * Always answers 200: `{ enabled: false, problem? }` when the mode is off or was configured but
  * not started by the server, `{ enabled: true }` when the access code is missing or wrong or the client

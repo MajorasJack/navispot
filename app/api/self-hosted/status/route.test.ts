@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
-import { ACCESS_CODE_HEADER, type LidarrCheck, type NavidromeCheck } from '@/lib/self-hosted/types';
+import { ACCESS_CODE_HEADER, type ConnectionCheck, type LidarrCheck, type NavidromeCheck } from '@/lib/self-hosted/types';
 
 const { getSelfHostedRuntime, runtimeModuleFactory } = vi.hoisted(() => {
   const getSelfHostedRuntime = vi.fn();
@@ -9,9 +9,9 @@ const { getSelfHostedRuntime, runtimeModuleFactory } = vi.hoisted(() => {
 });
 
 vi.mock('@/lib/self-hosted/runtime', runtimeModuleFactory);
-vi.mock('@/lib/self-hosted/connection-checks', () => ({ checkNavidrome: vi.fn(), checkLidarr: vi.fn() }));
+vi.mock('@/lib/self-hosted/connection-checks', () => ({ checkNavidrome: vi.fn(), checkLidarr: vi.fn(), checkHarmony: vi.fn() }));
 
-const { checkLidarr, checkNavidrome } = await import('@/lib/self-hosted/connection-checks');
+const { checkHarmony, checkLidarr, checkNavidrome } = await import('@/lib/self-hosted/connection-checks');
 const { GET } = await import('./route');
 
 const LIMITER_KEY = Symbol.for('navispot.accessCodeLimiter');
@@ -20,12 +20,14 @@ const randomText = (prefix: string): string => `${prefix}-${Math.random().toStri
 
 const navidromeCheck: NavidromeCheck = { reachable: true, authenticated: true, admin: true };
 const lidarrCheck: LidarrCheck = { reachable: true, authorised: true, version: '2.9.6.4552' };
+const harmonyCheck: ConnectionCheck = { reachable: true };
 
 const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRuntime => ({
   config: {
     enabled: true,
     navidrome: { url: 'http://navidrome.test', username: randomText('user'), password: randomText('password') },
     lidarr: { url: 'http://lidarr.test', apiKey: randomText('api-key'), preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null } },
+    harmonyUrl: 'https://harmony.test',
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
     trustProxy: false,
@@ -50,6 +52,7 @@ describe('GET /api/self-hosted/status', () => {
   beforeEach(() => {
     vi.mocked(checkNavidrome).mockResolvedValue(navidromeCheck);
     vi.mocked(checkLidarr).mockResolvedValue(lidarrCheck);
+    vi.mocked(checkHarmony).mockResolvedValue(harmonyCheck);
   });
 
   afterEach(() => {
@@ -131,10 +134,23 @@ describe('GET /api/self-hosted/status', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       enabled: true,
-      checks: { navidrome: navidromeCheck, lidarr: lidarrCheck, store: { ok: true } },
+      checks: { navidrome: navidromeCheck, lidarr: lidarrCheck, harmony: harmonyCheck, store: { ok: true } },
+      lidarrUrl: 'http://lidarr.test',
+      harmonyUrl: 'https://harmony.test',
     });
     expect(checkNavidrome).toHaveBeenCalledWith(runtime.config.navidrome);
     expect(checkLidarr).toHaveBeenCalledWith(runtime.config.lidarr);
+    expect(checkHarmony).toHaveBeenCalledWith('https://harmony.test');
+  });
+
+  it('returns lidarrUrl null when Lidarr is not configured', async () => {
+    const runtime = buildRuntime();
+    runtime.config.lidarr = null;
+    getSelfHostedRuntime.mockReturnValue(runtime);
+
+    const response = await GET(statusRequest(runtime.config.accessCode));
+
+    expect((await response.json()).lidarrUrl).toBeNull();
   });
 
   it('returns lidarr null when Lidarr is not configured', async () => {
@@ -180,6 +196,7 @@ describe('GET /api/self-hosted/status', () => {
 
     expect(responseBody).not.toContain(runtime.config.navidrome.password);
     expect(responseBody).not.toContain(runtime.config.lidarr?.apiKey);
+    expect(responseBody).toContain('http://lidarr.test');
     expect(responseBody).not.toContain(runtime.config.accessCode);
   });
 });

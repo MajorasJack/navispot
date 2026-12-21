@@ -22,6 +22,7 @@ const jsonResponse = (body: unknown, status: number = 200): Response =>
 const healthyChecks = {
   navidrome: { reachable: true, authenticated: true, admin: true },
   lidarr: null,
+  harmony: { reachable: true },
   store: { ok: true },
 };
 

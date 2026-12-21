@@ -50,6 +50,7 @@ describe('selfHostedSecrets', () => {
     enabled: true,
     navidrome: { url: 'http://navidrome.test', username: randomText('user'), password: randomText('password') },
     lidarr: lidarrApiKey === null ? null : { url: 'http://lidarr.test', apiKey: lidarrApiKey, preferences: { rootFolder: null, qualityProfile: null, metadataProfile: null } },
+    harmonyUrl: 'https://harmony.test',
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
     trustProxy: false,

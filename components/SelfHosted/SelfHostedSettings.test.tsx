@@ -9,6 +9,7 @@ const jsonResponse = (body: unknown): Response =>
 const healthyChecks = {
   navidrome: { reachable: true, authenticated: true, admin: true },
   lidarr: { reachable: true, authorised: true },
+  harmony: { reachable: true },
   store: { ok: true },
 };
 
@@ -130,6 +131,28 @@ describe('SelfHostedSettings', () => {
     expect(await screen.findByText('Lidarr rejected the API key')).toBeTruthy();
   });
 
+  it('shows Harmony with its host and an OK result', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'valid-access-code');
+    stubStatus({ enabled: true, checks: healthyChecks, harmonyUrl: 'https://harmony.example.test' });
+
+    render(<Harness />);
+
+    expect(await screen.findByText('Harmony (harmony.example.test)')).toBeTruthy();
+  });
+
+  it('shows the Harmony error when it cannot be reached', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'valid-access-code');
+    stubStatus({
+      enabled: true,
+      checks: { ...healthyChecks, harmony: { reachable: false, error: 'Harmony could not be reached' } },
+      harmonyUrl: 'https://harmony.example.test',
+    });
+
+    render(<Harness />);
+
+    expect(await screen.findByText('Harmony could not be reached')).toBeTruthy();
+  });
+
   it('shows the store error', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'valid-access-code');
     stubStatus({
@@ -152,6 +175,6 @@ describe('SelfHostedSettings', () => {
 
     render(<Harness />);
 
-    await waitFor(() => expect(screen.getAllByText('OK')).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByText('OK')).toHaveLength(4));
   });
 });

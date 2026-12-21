@@ -21,6 +21,7 @@ const buildRuntime = (overrides: Partial<SelfHostedRuntime> = {}): SelfHostedRun
     enabled: true,
     navidrome: { url: 'http://navidrome.test', username: randomText('user'), password: randomText('password') },
     lidarr: null,
+    harmonyUrl: 'https://harmony.test',
     accessCode: randomText('access-code'),
     dataDir: '/tmp/navispot-data',
     trustProxy: true,

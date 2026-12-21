@@ -25,12 +25,15 @@ export type SelfHostedConfig =
       enabled: true;
       navidrome: NavidromeConnection;
       lidarr: LidarrConnection | null;
+      harmonyUrl: string;
       accessCode: string;
       dataDir: string;
       trustProxy: boolean;
     };
 
 export const MIN_ACCESS_CODE_LENGTH = 12;
+
+export const HARMONY_DEFAULT_URL = 'https://harmony.pulsewidth.org.uk';
 
 const NAVIDROME_VARIABLES = ['NAVIDROME_URL', 'NAVIDROME_USERNAME', 'NAVIDROME_PASSWORD'] as const;
 
@@ -39,6 +42,14 @@ const readValue = (env: Record<string, string | undefined>, name: string): strin
 
 const readOptionalValue = (env: Record<string, string | undefined>, name: string): string | null =>
   readValue(env, name) || null;
+
+const isHttpsUrl = (value: string): boolean => {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
 
 const stripTrailingSlashes = (url: string): string => url.replace(/\/+$/, '');
 
@@ -56,6 +67,7 @@ const isHttpUrl = (value: string): boolean => {
  * Self-hosted mode is enabled only when the three Navidrome variables and
  * NAVISPOT_ACCESS_CODE are all valid. A partial or invalid setup returns a
  * plain-English `problem`; no Navidrome variables at all returns no problem.
+ * `HARMONY_URL` is optional, defaults to the public Harmony instance and must be an https URL.
  * Lidarr is optional and enabled only when both of its variables are set; its
  * root folder and profile preferences are optional and trimmed, with empty meaning null.
  * `trustProxy` is true only when NAVISPOT_TRUSTED_PROXY is `true`, ignoring case.
@@ -103,6 +115,11 @@ export const readSelfHostedConfig = (
     };
   }
 
+  const harmonyUrl = readValue(env, 'HARMONY_URL');
+  if (harmonyUrl !== '' && !isHttpsUrl(harmonyUrl)) {
+    return { enabled: false, problem: 'HARMONY_URL must be an https URL.' };
+  }
+
   const lidarrUrl = readValue(env, 'LIDARR_URL');
   const lidarrApiKey = readValue(env, 'LIDARR_API_KEY');
   const dataDirectory = readValue(env, 'NAVISPOT_DATA_DIR');
@@ -126,6 +143,7 @@ export const readSelfHostedConfig = (
             },
           }
         : null,
+    harmonyUrl: stripTrailingSlashes(harmonyUrl !== '' ? harmonyUrl : HARMONY_DEFAULT_URL),
     accessCode,
     dataDir: dataDirectory !== '' ? dataDirectory : path.join(cwd, 'data'),
     trustProxy: readValue(env, 'NAVISPOT_TRUSTED_PROXY').toLowerCase() === 'true',
