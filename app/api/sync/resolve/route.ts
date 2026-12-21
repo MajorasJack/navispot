@@ -39,8 +39,9 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * MusicBrainz is retried for ten seconds, not the usual thirty, before a song comes back busy. Lidarr's artist list,
  * read for the name-clash check, is shared between resolves for two minutes so a review reads it once. Once the
  * batch is resolved, the ISRCs of the playlist's other missing songs are looked up in the background, 25 per
- * MusicBrainz request, so later batches find them cached; the answer does not wait for this, a failure there is
- * ignored, and it stops if the caller goes away before the answer is sent. The store
+ * MusicBrainz request, so later batches find them cached. One such warm runs per playlist and later batches add
+ * to it; it outlives the request, stopping when everything is cached, at its first failure, or two minutes after
+ * the playlist's last batch. The answer does not wait for it and a failure there is ignored. The store
  * and resolver modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {
@@ -85,8 +86,8 @@ export const POST = async (request: Request): Promise<Response> => {
   }
   const requestedPositions = new Set(positions);
   warmIsrcCache(
+    spotifyPlaylistId,
     playlist.tracks.filter((track) => isMissing(track) && !requestedPositions.has(track.position)),
-    request.signal,
     REVIEW_RETRY_BUDGET_MS
   ).catch((): void => undefined);
 

@@ -481,14 +481,14 @@ describe('warmIsrcCache', () => {
     vi.restoreAllMocks()
   })
 
-  it('warms the ISRCs of the tracks that have one, with the signal and retry budget', async () => {
+  it('warms the ISRCs of the tracks that have one under the given key and retry budget', async () => {
     const warmSpy = vi.spyOn(musicBrainzClient, 'warmReleaseGroupsByIsrcs').mockResolvedValue(undefined)
     const isrcs = [randomIsrc(), randomIsrc()]
-    const signal = new AbortController().signal
+    const warmKey = randomText('playlist')
     const retryBudgetMs = Math.floor(Math.random() * 20_000) + 1000
 
-    await warmIsrcCache([buildTrack(0, { isrc: isrcs[0] }), buildTrack(1), buildTrack(2, { isrc: isrcs[1] })], signal, retryBudgetMs)
+    await warmIsrcCache(warmKey, [buildTrack(0, { isrc: isrcs[0] }), buildTrack(1), buildTrack(2, { isrc: isrcs[1] })], retryBudgetMs)
 
-    expect(warmSpy).toHaveBeenCalledWith(isrcs, signal, { retryBudgetMs })
+    expect(warmSpy).toHaveBeenCalledWith(warmKey, isrcs, { retryBudgetMs })
   })
 })

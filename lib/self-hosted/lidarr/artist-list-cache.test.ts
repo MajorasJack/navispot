@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { ARTIST_LIST_TTL_MS, forgetListedArtists, listArtistsShared, withSharedArtistList } from './artist-list-cache'
+import { forgetListedArtists, listArtistsShared, withSharedArtistList } from './artist-list-cache'
 import { LidarrError, type LidarrArtist } from './types'
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
@@ -32,21 +32,17 @@ describe('artist list cache', () => {
     const lidarr = createLidarr(artists)
 
     await listArtistsShared(lidarr)
-    await vi.advanceTimersByTimeAsync(ARTIST_LIST_TTL_MS - 1)
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000 - 1)
     const listed = await listArtistsShared(lidarr)
 
     expect({ listed, reads: lidarr.listArtists.mock.calls.length }).toEqual({ listed: artists, reads: 1 })
-  })
-
-  it('keeps the list for two minutes', () => {
-    expect(ARTIST_LIST_TTL_MS).toBe(2 * 60 * 1000)
   })
 
   it('reads the artist list again once two minutes have passed', async () => {
     const lidarr = createLidarr()
 
     await listArtistsShared(lidarr)
-    await vi.advanceTimersByTimeAsync(ARTIST_LIST_TTL_MS)
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
     await listArtistsShared(lidarr)
 
     expect(lidarr.listArtists).toHaveBeenCalledTimes(2)

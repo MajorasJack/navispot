@@ -226,15 +226,16 @@ export const resolveTracks = async (
 
 /**
  * Fills the MusicBrainz ISRC cache with the ISRCs of `tracks`, so resolving them later costs no ISRC
- * request. Tracks without an ISRC are skipped. Never rejects; see `warmReleaseGroupsByIsrcs`.
+ * request. Tracks without an ISRC are skipped. At most one warm runs per `warmKey`; see
+ * `warmReleaseGroupsByIsrcs`, whose lifetime rules apply. Never rejects.
  */
 export const warmIsrcCache = (
+  warmKey: string,
   tracks: StoredTrack[],
-  signal?: AbortSignal,
   retryBudgetMs: number = MUSICBRAINZ_RETRY_BUDGET_MS,
 ): Promise<void> =>
   warmReleaseGroupsByIsrcs(
+    warmKey,
     tracks.flatMap(({ isrc }) => (isrc ? [isrc] : [])),
-    signal,
     { retryBudgetMs },
   )

@@ -59,6 +59,8 @@ const MAXIMUM_PAGES = 5
 const ISRCS_PER_REQUEST = 25
 const ISRC_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const ISRC_CACHE_MAX_ENTRIES = 2_000
+const WARM_IDLE_MS = 2 * 60 * 1000
+const WARM_BUSY_PAUSE_MS = 60 * 1000
 const RECORDING_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const RECORDING_CACHE_MAX_ENTRIES = 2_000
 const UNAVAILABLE_MESSAGE = 'MusicBrainz is unavailable'
@@ -134,7 +136,24 @@ const releaseGroupsByIsrcCache = createTtlCache<string, MbReleaseGroup[]>({
   maxEntries: ISRC_CACHE_MAX_ENTRIES,
 })
 
-const releaseGroupsInFlightByIsrc = new Map<string, Promise<MbReleaseGroup[]>>()
+interface InFlightIsrc {
+  groups: Promise<MbReleaseGroup[]>
+  /** When the request's retry budget runs out, as a `Date.now()` time. */
+  deadline: number
+}
+
+interface IsrcWarm {
+  queued: string[]
+  run: Promise<void>
+  controller: AbortController
+  idleTimer: ReturnType<typeof setTimeout>
+}
+
+const releaseGroupsInFlightByIsrc = new Map<string, InFlightIsrc>()
+
+const warmsByKey = new Map<string, IsrcWarm>()
+
+const busyWarmKeysUntil = new Map<string, number>()
 
 const releaseGroupsByRecordingCache = createTtlCache<string, MbReleaseGroup[]>({
   ttlMs: RECORDING_CACHE_TTL_MS,
@@ -296,21 +315,25 @@ const lookUpChunk = async (
 }
 
 /**
- * Looks up uncached ISRCs in requests of up to 25, one after another, caching and recording each answer
- * in `results`. While a request is in flight its ISRCs can be shared by other lookups.
+ * Looks up uncached ISRCs in requests of up to 25, one after another, each with `retryBudgetMs`, caching and
+ * recording each answer in `results`. While a request is in flight its ISRCs can be shared by other lookups
+ * whose own budget ends no earlier than this request's.
  */
 const fetchUncachedIsrcs = async (
   isrcs: string[],
   results: Map<string, MbReleaseGroup[]>,
   signal: AbortSignal | undefined,
-  options: MusicBrainzRequestOptions,
+  retryBudgetMs: number,
 ): Promise<void> => {
   for (let start = 0; start < isrcs.length; start += ISRCS_PER_REQUEST) {
     const chunk = isrcs.slice(start, start + ISRCS_PER_REQUEST)
-    const lookup = lookUpChunk(chunk, signal, options)
-    const sharedByIsrc = new Map(chunk.map((isrc) => [isrc, lookup.then((found) => found.get(isrc) ?? [])]))
+    const deadline = Date.now() + retryBudgetMs
+    const lookup = lookUpChunk(chunk, signal, { retryBudgetMs })
+    const sharedByIsrc = new Map(
+      chunk.map((isrc): [string, InFlightIsrc] => [isrc, { groups: lookup.then((found) => found.get(isrc) ?? []), deadline }]),
+    )
     sharedByIsrc.forEach((shared, isrc) => {
-      shared.catch((): void => undefined)
+      shared.groups.catch((): void => undefined)
       releaseGroupsInFlightByIsrc.set(isrc, shared)
     })
 
@@ -327,28 +350,39 @@ const fetchUncachedIsrcs = async (
   }
 }
 
+const isBusyFailure = (error: unknown): boolean => error instanceof MusicBrainzError && error.temporary
+
+interface SharedOutcome {
+  failed: string[]
+  busy: boolean
+}
+
 /**
  * Waits for the lookups of other callers that were already fetching some of the ISRCs, recording each
- * answer in `results`, and gives the ISRCs whose shared lookup failed so they can be looked up again.
+ * answer in `results`. Gives the ISRCs whose shared lookup failed, so they can be looked up again, and
+ * whether any of those failures was a busy MusicBrainz.
  */
 const awaitSharedIsrcs = async (
   shared: [string, Promise<MbReleaseGroup[]>][],
   results: Map<string, MbReleaseGroup[]>,
   signal: AbortSignal | undefined,
-): Promise<string[]> => {
-  const failed = await Promise.all(
-    shared.map(async ([isrc, groups]): Promise<string[]> => {
+): Promise<SharedOutcome> => {
+  const failures = await Promise.all(
+    shared.map(async ([isrc, groups]): Promise<{ isrc: string; error: unknown }[]> => {
       try {
         results.set(isrc, await untilAborted(groups, signal))
         return []
       } catch (error) {
         if (signal?.aborted) throw error
-        return [isrc]
+        return [{ isrc, error }]
       }
     }),
   )
 
-  return failed.flat()
+  return {
+    failed: failures.flat().map(({ isrc }) => isrc),
+    busy: failures.flat().some(({ error }) => isBusyFailure(error)),
+  }
 }
 
 /**
@@ -356,15 +390,21 @@ const awaitSharedIsrcs = async (
  * per request. The result is keyed by the normalised (trimmed, upper case) ISRC and holds an
  * entry for every ISRC given: an empty list when it is malformed or MusicBrainz has no
  * recording for it. Results are cached for 24 hours; failures, including an abort from the caller's
- * signal, are not cached and reject. An ISRC another lookup is already fetching shares that request; if
- * it fails, or its caller aborts, the ISRC is looked up again here, so another caller's failure is never
- * this one's. A busy MusicBrainz is retried for `options.retryBudgetMs`, as `requestWithRetry` does.
+ * signal, are not cached and reject. A busy MusicBrainz is retried for `options.retryBudgetMs`, as
+ * `requestWithRetry` does, counted from when this lookup started.
+ *
+ * An ISRC another lookup is already fetching shares that request when its budget ends no later than this
+ * lookup's, so sharing never makes a caller wait longer than its own budget. If the shared request fails,
+ * or its caller aborts, the ISRC is looked up again with whatever is left of this lookup's budget; when
+ * nothing is left and MusicBrainz was busy, this lookup rejects at once with a temporary `MusicBrainzError`.
  */
 export const lookupReleaseGroupsByIsrcs = async (
   isrcs: string[],
   signal?: AbortSignal,
   options: MusicBrainzRequestOptions = {},
 ): Promise<Map<string, MbReleaseGroup[]>> => {
+  const retryBudgetMs = options.retryBudgetMs ?? MUSICBRAINZ_RETRY_BUDGET_MS
+  const deadline = Date.now() + retryBudgetMs
   const requested = [...new Set(isrcs.map(normaliseIsrc))]
   const results = new Map<string, MbReleaseGroup[]>()
   const uncached: string[] = []
@@ -375,15 +415,18 @@ export const lookupReleaseGroupsByIsrcs = async (
     const inFlight = releaseGroupsInFlightByIsrc.get(isrc)
     if (cached) {
       results.set(isrc, cached)
-    } else if (inFlight) {
-      shared.push([isrc, inFlight])
+    } else if (inFlight && inFlight.deadline <= deadline) {
+      shared.push([isrc, inFlight.groups])
     } else {
       uncached.push(isrc)
     }
   }
 
-  await fetchUncachedIsrcs(uncached, results, signal, options)
-  await fetchUncachedIsrcs(await awaitSharedIsrcs(shared, results, signal), results, signal, options)
+  await fetchUncachedIsrcs(uncached, results, signal, retryBudgetMs)
+  const { failed, busy } = await awaitSharedIsrcs(shared, results, signal)
+  const remainingMs = deadline - Date.now()
+  if (failed.length > 0 && busy && remainingMs <= 0) throw new MusicBrainzError(UNAVAILABLE_MESSAGE, true)
+  await fetchUncachedIsrcs(failed, results, signal, Math.max(0, remainingMs))
 
   return new Map(requested.map((isrc) => [isrc, results.get(isrc) ?? []]))
 }
@@ -391,29 +434,63 @@ export const lookupReleaseGroupsByIsrcs = async (
 const isWarmable = (isrc: string): boolean =>
   ISRC_PATTERN.test(isrc) && releaseGroupsByIsrcCache.get(isrc) === undefined && !releaseGroupsInFlightByIsrc.has(isrc)
 
-const warmInTurn = async (isrcs: string[], signal: AbortSignal | undefined, options: MusicBrainzRequestOptions): Promise<void> => {
-  const warmable = isrcs.filter(isWarmable)
-  if (warmable.length === 0 || signal?.aborted) return
+const startIdleTimer = (controller: AbortController): ReturnType<typeof setTimeout> => {
+  const timer = setTimeout(() => controller.abort(), WARM_IDLE_MS)
+  timer.unref?.()
 
-  const warmed = await lookupReleaseGroupsByIsrcs(warmable.slice(0, ISRCS_PER_REQUEST), signal, options).then(
-    (): boolean => true,
-    (): boolean => false,
+  return timer
+}
+
+const warmInTurn = async (warmKey: string, warm: IsrcWarm, options: MusicBrainzRequestOptions): Promise<void> => {
+  warm.queued = warm.queued.filter(isWarmable)
+  if (warm.queued.length === 0 || warm.controller.signal.aborted) return
+
+  const failure = await lookupReleaseGroupsByIsrcs(warm.queued.splice(0, ISRCS_PER_REQUEST), warm.controller.signal, options).then(
+    (): null => null,
+    (error: unknown): { error: unknown } => ({ error }),
   )
-  if (warmed) await warmInTurn(warmable.slice(ISRCS_PER_REQUEST), signal, options)
+  if (failure === null) return warmInTurn(warmKey, warm, options)
+  if (isBusyFailure(failure.error)) busyWarmKeysUntil.set(warmKey, Date.now() + WARM_BUSY_PAUSE_MS)
 }
 
 /**
- * Fills the ISRC cache ahead of need, so later lookups of these ISRCs cost no MusicBrainz request. ISRCs
- * are looked up in the order given, 25 per request and one request at a time, so other MusicBrainz calls
- * wait behind at most one of them; ISRCs already cached, malformed, or being fetched by another lookup are
- * skipped. Never rejects: it stops quietly at the first failure, such as a MusicBrainz too busy to answer
- * within `options.retryBudgetMs`, or when `signal` aborts.
+ * Fills the ISRC cache ahead of need, so later lookups of these ISRCs cost no MusicBrainz request. At most
+ * one warm runs per `warmKey` (a playlist, say): a call while one is running adds its ISRCs to that warm's
+ * queue and returns the same run. ISRCs are looked up in the order queued, 25 per request and one request at
+ * a time, so other MusicBrainz calls wait behind at most one of them; ISRCs already cached, malformed, or
+ * being fetched by another lookup are skipped.
+ *
+ * The warm has its own lifetime, tied to no caller: it stops once every queued ISRC is cached, at the first
+ * failed request, or two minutes after the last call for its key. After it stops because MusicBrainz was
+ * busy, calls for that key start no warm for a minute. The returned promise settles when the warm stops and
+ * never rejects.
  */
 export const warmReleaseGroupsByIsrcs = (
+  warmKey: string,
   isrcs: string[],
-  signal?: AbortSignal,
   options: MusicBrainzRequestOptions = {},
-): Promise<void> => warmInTurn([...new Set(isrcs.map(normaliseIsrc))], signal, options)
+): Promise<void> => {
+  const normalised = [...new Set(isrcs.map(normaliseIsrc))]
+  const running = warmsByKey.get(warmKey)
+  if (running) {
+    running.queued.push(...normalised.filter((isrc) => !running.queued.includes(isrc)))
+    clearTimeout(running.idleTimer)
+    running.idleTimer = startIdleTimer(running.controller)
+    return running.run
+  }
+  if ((busyWarmKeysUntil.get(warmKey) ?? 0) > Date.now()) return Promise.resolve()
+  busyWarmKeysUntil.delete(warmKey)
+
+  const controller = new AbortController()
+  const warm: IsrcWarm = { queued: normalised, controller, idleTimer: startIdleTimer(controller), run: Promise.resolve() }
+  warmsByKey.set(warmKey, warm)
+  warm.run = warmInTurn(warmKey, warm, options).finally(() => {
+    clearTimeout(warm.idleTimer)
+    warmsByKey.delete(warmKey)
+  })
+
+  return warm.run
+}
 
 const escapeLucene = (value: string): string => value.replace(LUCENE_SPECIAL_CHARACTERS, '\\$&')
 

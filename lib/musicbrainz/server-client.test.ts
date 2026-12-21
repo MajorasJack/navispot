@@ -95,6 +95,10 @@ describe('musicbrainz server client', () => {
     const requestedQuery = (callIndex: number): URLSearchParams =>
       new URL(String(fetchMock.mock.calls[callIndex][0])).searchParams
 
+    const slowResponses = (delayMs: number, respond: () => Response): void => {
+      fetchMock.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(respond()), delayMs)))
+    }
+
     it('searches every ISRC in one request joined with OR', async () => {
       fetchMock.mockResolvedValue(searchResponse([]))
 
@@ -551,14 +555,18 @@ describe('musicbrainz server client', () => {
       const randomIsrcs = (count: number): string[] =>
         Array.from({ length: count }, () => `GB${Math.random().toString(36).slice(2, 5).toUpperCase()}${String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0')}`)
 
+      const randomKey = (): string => `playlist-${Math.random().toString(36).slice(2)}`
+
       const requestedIsrcs = (callIndex: number): string[] =>
         (requestedQuery(callIndex).get('query') ?? '').split(' OR ').map((term) => term.replace('isrc:', ''))
+
+      const allRequestedIsrcs = (): string[] => fetchMock.mock.calls.flatMap((_, callIndex) => requestedIsrcs(callIndex))
 
       it('looks the ISRCs up in calls of 25, in the order given', async () => {
         fetchMock.mockImplementation(async () => searchResponse([]))
         const isrcs = randomIsrcs(30)
 
-        const warming = client.warmReleaseGroupsByIsrcs(isrcs)
+        const warming = client.warmReleaseGroupsByIsrcs(randomKey(), isrcs)
         await vi.advanceTimersByTimeAsync(2000)
         await warming
 
@@ -568,7 +576,7 @@ describe('musicbrainz server client', () => {
       it('caches what it looks up', async () => {
         fetchMock.mockImplementation(async () => searchResponse([]))
         const isrcs = randomIsrcs(3)
-        await client.warmReleaseGroupsByIsrcs(isrcs)
+        await client.warmReleaseGroupsByIsrcs(randomKey(), isrcs)
 
         await client.lookupReleaseGroupsByIsrcs(isrcs)
 
@@ -580,7 +588,7 @@ describe('musicbrainz server client', () => {
         const [cachedIsrc, uncachedIsrc] = randomIsrcs(2)
         await client.lookupReleaseGroupsByIsrcs([cachedIsrc])
 
-        const warming = client.warmReleaseGroupsByIsrcs([cachedIsrc, uncachedIsrc])
+        const warming = client.warmReleaseGroupsByIsrcs(randomKey(), [cachedIsrc, uncachedIsrc])
         await vi.advanceTimersByTimeAsync(1000)
         await warming
 
@@ -592,7 +600,7 @@ describe('musicbrainz server client', () => {
         const [fetchingIsrc, otherIsrc] = randomIsrcs(2)
 
         const lookup = client.lookupReleaseGroupsByIsrcs([fetchingIsrc])
-        const warming = client.warmReleaseGroupsByIsrcs([fetchingIsrc, otherIsrc])
+        const warming = client.warmReleaseGroupsByIsrcs(randomKey(), [fetchingIsrc, otherIsrc])
         await vi.advanceTimersByTimeAsync(1000)
         await Promise.all([lookup, warming])
 
@@ -602,23 +610,150 @@ describe('musicbrainz server client', () => {
       it('gives up quietly at the first call MusicBrainz is too busy for', async () => {
         fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
 
-        const warming = client.warmReleaseGroupsByIsrcs(randomIsrcs(30), undefined, { retryBudgetMs: 10_000 })
+        const warming = client.warmReleaseGroupsByIsrcs(randomKey(), randomIsrcs(30), { retryBudgetMs: 10_000 })
         await vi.advanceTimersByTimeAsync(60_000)
 
         await expect(warming).resolves.toBeUndefined()
         expect(fetchMock).toHaveBeenCalledTimes(4)
       })
 
-      it('stops quietly when the caller aborts', async () => {
+      it('joins the warm already running for the same key instead of starting another', async () => {
+        slowResponses(5000, () => searchResponse([]))
+        const key = randomKey()
+        const [firstBatchIsrcs, secondBatchIsrcs] = [randomIsrcs(3), randomIsrcs(3)]
+
+        const firstWarm = client.warmReleaseGroupsByIsrcs(key, firstBatchIsrcs)
+        const secondWarm = client.warmReleaseGroupsByIsrcs(key, secondBatchIsrcs)
+        await vi.advanceTimersByTimeAsync(20_000)
+        await Promise.all([firstWarm, secondWarm])
+
+        expect({ sameWarm: secondWarm === firstWarm, requested: [requestedIsrcs(0), requestedIsrcs(1)] }).toEqual({
+          sameWarm: true,
+          requested: [firstBatchIsrcs, secondBatchIsrcs],
+        })
+      })
+
+      it('runs a separate warm for a different key', async () => {
         fetchMock.mockImplementation(async () => searchResponse([]))
-        const controller = new AbortController()
 
-        const warming = client.warmReleaseGroupsByIsrcs(randomIsrcs(30), controller.signal)
-        controller.abort()
+        const firstWarm = client.warmReleaseGroupsByIsrcs(randomKey(), randomIsrcs(3))
+        const secondWarm = client.warmReleaseGroupsByIsrcs(randomKey(), randomIsrcs(3))
         await vi.advanceTimersByTimeAsync(2000)
+        await Promise.all([firstWarm, secondWarm])
 
-        await expect(warming).resolves.toBeUndefined()
-        expect(fetchMock).not.toHaveBeenCalled()
+        expect(secondWarm).not.toBe(firstWarm)
+      })
+
+      it('starts no warm for a key for a minute after its warm found MusicBrainz busy', async () => {
+        const key = randomKey()
+        const [busyIsrcs, blockedIsrcs, laterIsrcs] = [randomIsrcs(2), randomIsrcs(2), randomIsrcs(2)]
+        fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+        const busyWarm = client.warmReleaseGroupsByIsrcs(key, busyIsrcs, { retryBudgetMs: 10_000 })
+        await vi.advanceTimersByTimeAsync(8000)
+        await busyWarm
+        fetchMock.mockImplementation(async () => searchResponse([]))
+
+        await vi.advanceTimersByTimeAsync(58_000)
+        await Promise.all([client.warmReleaseGroupsByIsrcs(key, blockedIsrcs), vi.advanceTimersByTimeAsync(2000)])
+        await Promise.all([client.warmReleaseGroupsByIsrcs(key, laterIsrcs), vi.advanceTimersByTimeAsync(2000)])
+
+        expect({
+          blocked: blockedIsrcs.some((isrc) => allRequestedIsrcs().includes(isrc)),
+          later: laterIsrcs.every((isrc) => allRequestedIsrcs().includes(isrc)),
+        }).toEqual({ blocked: false, later: true })
+      })
+
+      it('stops two minutes after the last batch for its key', async () => {
+        slowResponses(20_000, () => searchResponse([]))
+        const warming = client.warmReleaseGroupsByIsrcs(randomKey(), randomIsrcs(250))
+
+        await vi.advanceTimersByTimeAsync(10 * 60_000)
+        await warming
+
+        expect(fetchMock.mock.calls.length).toBeLessThan(10)
+      })
+
+      it('keeps going while batches for its key keep coming', async () => {
+        slowResponses(20_000, () => searchResponse([]))
+        const key = randomKey()
+        const warming = client.warmReleaseGroupsByIsrcs(key, randomIsrcs(250))
+
+        await vi.advanceTimersByTimeAsync(100_000)
+        client.warmReleaseGroupsByIsrcs(key, [])
+        await vi.advanceTimersByTimeAsync(10 * 60_000)
+        await warming
+
+        expect(fetchMock).toHaveBeenCalledTimes(10)
+      })
+    })
+
+    describe('with a deadline', () => {
+      const settle = (pending: Promise<unknown>): Promise<{ error: unknown; at: number }> =>
+        pending.then(
+          (): { error: unknown; at: number } => ({ error: null, at: Date.now() }),
+          (error: unknown): { error: unknown; at: number } => ({ error, at: Date.now() }),
+        )
+
+      it('reports a batch sharing a busy warm as busy within its own ten seconds', async () => {
+        fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+        client.warmReleaseGroupsByIsrcs('playlist', [firstIsrc, secondIsrc], { retryBudgetMs: 10_000 })
+        await vi.advanceTimersByTimeAsync(500)
+        const startedAt = Date.now()
+
+        const batch = settle(client.lookupReleaseGroupsByIsrcs([firstIsrc], undefined, { retryBudgetMs: 10_000 }))
+        await vi.advanceTimersByTimeAsync(60_000)
+        const { error, at } = await batch
+
+        expect({ temporary: (error as { temporary?: boolean }).temporary, withinBudget: at - startedAt <= 10_000 }).toEqual({
+          temporary: true,
+          withinBudget: true,
+        })
+      })
+
+      it('reports a song busy at once when a shared lookup fails after its own budget is spent', async () => {
+        slowResponses(3000, () => new Response('', { status: 503 }))
+        client.warmReleaseGroupsByIsrcs('playlist', [firstIsrc], { retryBudgetMs: 10_000 })
+
+        const batch = settle(client.lookupReleaseGroupsByIsrcs([firstIsrc], undefined, { retryBudgetMs: 10_000 }))
+        await vi.advanceTimersByTimeAsync(60_000)
+        const { error } = await batch
+
+        expect({ temporary: (error as { temporary?: boolean }).temporary, calls: fetchMock.mock.calls.length }).toEqual({
+          temporary: true,
+          calls: 3,
+        })
+      })
+
+      it('does not share a lookup in flight whose budget ends after its own', async () => {
+        fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+        client.lookupReleaseGroupsByIsrcs([firstIsrc]).catch((): void => undefined)
+        const startedAt = Date.now()
+
+        const batch = settle(client.lookupReleaseGroupsByIsrcs([firstIsrc], undefined, { retryBudgetMs: 10_000 }))
+        await vi.advanceTimersByTimeAsync(60_000)
+        const { error, at } = await batch
+
+        expect({ temporary: (error as { temporary?: boolean }).temporary, withinBudget: at - startedAt <= 10_000 }).toEqual({
+          temporary: true,
+          withinBudget: true,
+        })
+      })
+
+      it('keeps a wait tick lookup sharing a busy review warm within its thirty seconds and trying past the warm', async () => {
+        fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+        client.warmReleaseGroupsByIsrcs('playlist', [firstIsrc], { retryBudgetMs: 10_000 })
+        await vi.advanceTimersByTimeAsync(500)
+        const startedAt = Date.now()
+
+        const waitTickLookup = settle(client.lookupReleaseGroupsByIsrcs([firstIsrc]))
+        await vi.advanceTimersByTimeAsync(60_000)
+        const { error, at } = await waitTickLookup
+
+        expect({
+          temporary: (error as { temporary?: boolean }).temporary,
+          withinBudget: at - startedAt <= 30_000,
+          pastTheWarm: at - startedAt > 15_000,
+        }).toEqual({ temporary: true, withinBudget: true, pastTheWarm: true })
       })
     })
   })
@@ -682,10 +817,6 @@ describe('musicbrainz server client', () => {
 
       await failure
       expect(startTimes).toEqual([0, 1000, 3000, 7000])
-    })
-
-    it('keeps a thirty second budget by default', () => {
-      expect(client.MUSICBRAINZ_RETRY_BUDGET_MS).toBe(30_000)
     })
 
     it('gives an ISRC lookup the retry budget it is passed', async () => {

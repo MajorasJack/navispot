@@ -283,11 +283,11 @@ describe('/api/sync/resolve', () => {
       await POST(request);
 
       expect({
-        warmed: warmSpy.mock.calls[0][0].map(({ position }) => position),
-        signal: warmSpy.mock.calls[0][1],
+        playlist: warmSpy.mock.calls[0][0],
+        warmed: warmSpy.mock.calls[0][1].map(({ position }) => position),
         retryBudgetMs: warmSpy.mock.calls[0][2],
         afterTheBatch: warmSpy.mock.invocationCallOrder[0] > resolveSpy.mock.invocationCallOrder[0],
-      }).toEqual({ warmed: [2, 3], signal: request.signal, retryBudgetMs: 10_000, afterTheBatch: true });
+      }).toEqual({ playlist: spotifyPlaylistId, warmed: [2, 3], retryBudgetMs: 10_000, afterTheBatch: true });
     });
 
     it("looks up the batch's ISRCs in the first MusicBrainz call and the others after", async () => {
@@ -316,17 +316,38 @@ describe('/api/sync/resolve', () => {
       expect(response.status).toBe(200);
     });
 
-    it("keeps the batch's results when the warm fails", async () => {
-      const tracks = [buildTrack(), { ...buildTrack(), isrc: randomIsrc() }];
-      const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'not-found']);
-      const album = albumFor(tracks[0]);
-      lookupAlbums.mockImplementation((term: string) => Promise.resolve(term.includes(tracks[0].artists[0]) ? [album] : []));
-      vi.spyOn(resolveTracksModule, 'warmIsrcCache').mockRejectedValue(new Error(randomText('warm failed')));
+    it('resolves a later batch whose song was in a warm request that failed', async () => {
+      const tracks = [0, 1, 2].map(() => ({ ...buildTrack(), isrc: randomIsrc() }));
+      const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'not-found', 'not-found']);
+      const album = albumFor(tracks[1]);
+      lookupAlbums.mockImplementation((term: string) => Promise.resolve(term === `lidarr:${album.foreignAlbumId}` ? [album] : []));
+      const warmAnswer = Promise.withResolvers<Response>();
+      const fetchMock = vi.fn<(url: string) => Promise<Response>>(async (url) => {
+        const query = new URL(url).searchParams.get('query') ?? '';
+        if (query.includes(' OR ')) return warmAnswer.promise;
+        if (query !== `isrc:${tracks[1].isrc}`) return Response.json({ count: 0, recordings: [] });
+        return Response.json({
+          count: 1,
+          recordings: [
+            {
+              title: tracks[1].title,
+              isrcs: [tracks[1].isrc],
+              releases: [{ 'release-group': { id: album.foreignAlbumId, title: album.title, 'primary-type': 'Album' } }],
+            },
+          ],
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+      await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('%20OR%20'))).toBe(true), { timeout: 5000 });
 
-      const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+      const laterBatch = POST(postResolve({ spotifyPlaylistId, positions: [1], mode: 'full-release' }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      warmAnswer.resolve(new Response('', { status: 400 }));
+      const response = await laterBatch;
 
       expect(await response.json()).toEqual({
-        results: [expect.objectContaining({ position: 0, error: null, release: expect.objectContaining({ foreignAlbumId: album.foreignAlbumId }) })],
+        results: [expect.objectContaining({ position: 1, error: null, release: expect.objectContaining({ foreignAlbumId: album.foreignAlbumId }) })],
       });
     });
 
