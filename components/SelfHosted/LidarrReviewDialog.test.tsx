@@ -60,6 +60,15 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
   error,
 });
 
+const busy = (position: number): ResolvedTrack => ({
+  position,
+  release: null,
+  foundBy: null,
+  fellBackToAlbum: false,
+  error: 'MusicBrainz is busy — try again',
+  errorKind: 'temporary',
+});
+
 const onClose = vi.fn();
 const onRequested = vi.fn();
 
@@ -244,5 +253,55 @@ describe('LidarrReviewDialog', () => {
 
     await vi.waitFor(() => expect((within(switchingRow).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true));
     expect((within(screen.getByRole('group', { name: 'Title album-b' })).getByRole('checkbox') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('lists busy songs apart from "Not found in Lidarr" with plural copy', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1), playlistTrack(2)]);
+    resolveMock.mockResolvedValue([busy(0), busy(1), unresolved(2, 'No release matches this song')]);
+
+    renderDialog();
+
+    const section = await screen.findByRole('region', { name: '2 songs could not be looked up' });
+    expect({
+      busySongs: section.textContent?.includes('Song 0') && section.textContent.includes('Song 1'),
+      reason: section.textContent?.includes('MusicBrainz is busy — try again'),
+      notFoundSection: screen.getByRole('region', { name: 'Not found in Lidarr' }).textContent?.includes('Song 2'),
+    }).toEqual({ busySongs: true, reason: true, notFoundSection: true });
+  });
+
+  it('uses the singular copy for one busy song', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([busy(0)]);
+
+    renderDialog();
+
+    expect(await screen.findByRole('region', { name: '1 song could not be looked up' })).toBeTruthy();
+  });
+
+  it('tries the busy songs again and shows the releases it finds', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValueOnce([busy(0)]).mockResolvedValueOnce([resolvedOn(0, 'retried-album')]);
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('group', { name: 'Title retried-album' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '1 song could not be looked up' })).toBeNull();
+  });
+
+  it('shows why a blocked release cannot be requested and keeps it unticked', async () => {
+    const blockedReason = `Lidarr already has a different artist called "${Math.random().toString(36).slice(2)}"`;
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([resolvedOn(0, 'blocked-album', { blockedReason })]);
+
+    renderDialog();
+
+    const row = await screen.findByRole('group', { name: 'Title blocked-album' });
+    const checkbox = within(row).getByRole('checkbox') as HTMLInputElement;
+    expect({ reason: row.textContent?.includes(blockedReason), checked: checkbox.checked, disabled: checkbox.disabled }).toEqual({
+      reason: true,
+      checked: false,
+      disabled: true,
+    });
   });
 });

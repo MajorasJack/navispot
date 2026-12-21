@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react"
 import { useToast } from "@/components/Toast"
-import { countOf, useLidarrReview, type ReviewRow } from "@/components/SelfHosted/useLidarrReview"
+import { countOf, useLidarrReview, type ReviewRow, type UnresolvedSong } from "@/components/SelfHosted/useLidarrReview"
 import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
 
 export interface LidarrReviewDialogProps {
@@ -44,7 +44,7 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
       type="checkbox"
       checked={row.isTicked}
       onChange={onToggle}
-      disabled={isDisabled || row.isSwitching}
+      disabled={isDisabled || row.isSwitching || row.blockedReason !== null}
       aria-label={`Request ${row.albumTitle}`}
       className="mt-1 rounded border-zinc-300 dark:border-zinc-600"
     />
@@ -55,6 +55,9 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
         {row.complete && <Tag label="Already downloaded" />}
       </div>
       <p className="text-xs text-zinc-500 dark:text-zinc-400">{describeRelease(row)}</p>
+      {row.blockedReason !== null && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">{row.blockedReason}</p>
+      )}
       <ul className="text-xs text-zinc-600 dark:text-zinc-400 list-disc pl-4">
         {row.songs.map((song) => (
           <li key={song.position}>
@@ -85,9 +88,22 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
   </li>
 )
 
+const UnresolvedList = ({ songs }: { songs: UnresolvedSong[] }): React.JSX.Element => (
+  <ul className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+    {songs.map((song) => (
+      <li key={song.position}>
+        <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
+        {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
+        {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
+      </li>
+    ))}
+  </ul>
+)
+
 /**
  * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
- * confirm which to request. Nothing is requested until Confirm is pressed.
+ * confirm which to request. Nothing is requested until Confirm is pressed. Songs whose lookup failed because
+ * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again.
  *
  * Closing the dialog, by Cancel, the backdrop or Escape, aborts every request in flight.
  */
@@ -101,7 +117,7 @@ export function LidarrReviewDialog({
   const toast = useToast()
   const review = useLidarrReview({ spotifyPlaylistId, accessCode })
   const panelRef = useRef<HTMLDivElement>(null)
-  const isBusy = review.phase !== "ready" || review.isSubmitting
+  const isBusy = review.phase !== "ready" || review.isSubmitting || review.isRetrying
 
   useEffect(() => {
     panelRef.current?.focus()
@@ -128,7 +144,11 @@ export function LidarrReviewDialog({
   }
 
   const hasNothingToReview =
-    review.phase === "ready" && review.error === null && review.rows.length === 0 && review.notFound.length === 0
+    review.phase === "ready" &&
+    review.error === null &&
+    review.rows.length === 0 &&
+    review.notFound.length === 0 &&
+    review.busy.length === 0
 
   return (
     <div
@@ -205,20 +225,30 @@ export function LidarrReviewDialog({
               ))}
             </ul>
           )}
+          {review.busy.length > 0 && (
+            <section aria-labelledby="lidarr-busy-title" className="space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <h3 id="lidarr-busy-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  {`${countOf(review.busy.length, "song")} could not be looked up`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => void review.retryBusy()}
+                  disabled={isBusy || review.isSwitching}
+                  className="px-3 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {review.isRetrying ? "Trying again…" : "Try again"}
+                </button>
+              </div>
+              <UnresolvedList songs={review.busy} />
+            </section>
+          )}
           {review.notFound.length > 0 && (
             <section aria-labelledby="lidarr-not-found-title" className="space-y-2">
               <h3 id="lidarr-not-found-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
                 Not found in Lidarr
               </h3>
-              <ul className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                {review.notFound.map((song) => (
-                  <li key={song.position}>
-                    <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
-                    {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
-                    {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
-                  </li>
-                ))}
-              </ul>
+              <UnresolvedList songs={review.notFound} />
             </section>
           )}
         </div>
