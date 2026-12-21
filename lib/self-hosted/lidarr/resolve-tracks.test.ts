@@ -65,8 +65,8 @@ describe('resolveTracks', () => {
 
     const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs, searchRecordings: noRecordings }, [track], 'full-release')
 
-    expect(lookupIsrcs).toHaveBeenCalledWith([isrc])
-    expect(lookupAlbums).toHaveBeenCalledWith(`lidarr:${album.foreignAlbumId}`)
+    expect(lookupIsrcs).toHaveBeenCalledWith([isrc], undefined)
+    expect(lookupAlbums).toHaveBeenCalledWith(`lidarr:${album.foreignAlbumId}`, undefined)
     expect(results).toEqual([
       {
         position: track.position,
@@ -128,7 +128,7 @@ describe('resolveTracks', () => {
 
     await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, [track], 'full-release')
 
-    expect(lookupAlbums).toHaveBeenCalledWith(`${track.artists[0]} ${track.album}`)
+    expect(lookupAlbums).toHaveBeenCalledWith(`${track.artists[0]} ${track.album}`, undefined)
     expect(lookupAlbums.mock.calls.flat().join(' ')).not.toContain(track.artists[1])
   })
 
@@ -222,7 +222,7 @@ describe('resolveTracks', () => {
 
     const [result] = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings }, [track], 'full-release')
 
-    expect(searchRecordings).toHaveBeenCalledWith(track.artists[0], track.title)
+    expect(searchRecordings).toHaveBeenCalledWith(track.artists[0], track.title, undefined)
     expect(result).toMatchObject({ foundBy: 'text', error: null, release: { foreignAlbumId: album.foreignAlbumId } })
   })
 
@@ -313,6 +313,53 @@ describe('resolveTracks', () => {
 
       expect(result.release).toMatchObject({ foreignAlbumId: album.foreignAlbumId })
       expect(result.release?.blockedReason).toBeUndefined()
+    })
+  })
+
+  describe('with a caller signal', () => {
+    it('passes the signal to every Lidarr and MusicBrainz call', async () => {
+      const isrc = randomIsrc()
+      const track = buildTrack(0, { isrc })
+      const signal = new AbortController().signal
+      const lookupAlbums = vi.fn().mockResolvedValue([])
+      const listArtists = vi.fn().mockResolvedValue([])
+      const lookupIsrcs = vi.fn().mockResolvedValue(new Map())
+      const searchRecordings = vi.fn().mockResolvedValue([])
+
+      await resolveTracks({ lidarr: { lookupAlbums, listArtists }, lookupIsrcs, searchRecordings }, [track], 'full-release', signal)
+
+      expect({
+        lidarr: lookupAlbums.mock.calls.every(([, passed]) => passed === signal),
+        isrcs: lookupIsrcs.mock.calls[0][1],
+        recordings: searchRecordings.mock.calls[0][2],
+      }).toEqual({ lidarr: true, isrcs: signal, recordings: signal })
+    })
+
+    it('rejects when the caller aborts', async () => {
+      const controller = new AbortController()
+      const lookupAlbums = vi.fn(async (): Promise<LidarrAlbum[]> => {
+        controller.abort()
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      })
+
+      const resolving = resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, [buildTrack(0)], 'full-release', controller.signal)
+
+      await expect(resolving).rejects.toMatchObject({ name: 'AbortError' })
+    })
+
+    it('passes the signal when listing the artists', async () => {
+      const track = buildTrack(0)
+      const signal = new AbortController().signal
+      const listArtists = vi.fn().mockResolvedValue([])
+
+      await resolveTracks(
+        { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([albumFor(track)]), listArtists }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        [track],
+        'full-release',
+        signal,
+      )
+
+      expect(listArtists).toHaveBeenCalledWith(signal)
     })
   })
 })

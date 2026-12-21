@@ -38,9 +38,9 @@ const rememberingLookup = (lidarr: Pick<LidarrClient, 'lookupAlbums'>): Remember
   const searches = new Map<string, Promise<LidarrAlbum[]>>()
   const albums = new Map<string, LidarrAlbum>()
 
-  const search = async (term: string): Promise<LidarrAlbum[]> => {
+  const search = async (term: string, signal?: AbortSignal): Promise<LidarrAlbum[]> => {
     try {
-      const found = await lidarr.lookupAlbums(term)
+      const found = await lidarr.lookupAlbums(term, signal)
       found
         .filter(({ foreignAlbumId }) => albums.get(foreignAlbumId)?.id === undefined)
         .forEach((album) => albums.set(album.foreignAlbumId, album))
@@ -52,8 +52,8 @@ const rememberingLookup = (lidarr: Pick<LidarrClient, 'lookupAlbums'>): Remember
   }
 
   return {
-    lookupAlbums: (term: string): Promise<LidarrAlbum[]> => {
-      const pending = searches.get(term) ?? Promise.resolve().then(() => search(term))
+    lookupAlbums: (term: string, signal?: AbortSignal): Promise<LidarrAlbum[]> => {
+      const pending = searches.get(term) ?? Promise.resolve().then(() => search(term, signal))
       searches.set(term, pending)
       return pending
     },
@@ -91,9 +91,13 @@ const listArtistsIfNeeded = async (
   lidarr: ResolveTracksDependencies['lidarr'],
   results: ResolveResult[],
   lookup: RememberingLookup,
+  signal?: AbortSignal,
 ): Promise<LidarrArtist[]> =>
   lidarr.listArtists && results.some((result) => addsNewArtist(result, lookup))
-    ? lidarr.listArtists().catch((): LidarrArtist[] => [])
+    ? lidarr.listArtists(signal).catch((error: unknown): LidarrArtist[] => {
+        if (signal?.aborted) throw error
+        return []
+      })
     : []
 
 const blockedReasonFor = (result: ResolveResult, lookup: RememberingLookup, artists: LidarrArtist[]): string | undefined => {
@@ -140,6 +144,7 @@ const toResolvedTrack = (
  * has not indexed. Songs are resolved a few at a time and share Lidarr searches for the same
  * term. A song that fails carries its error without failing the others. A release that would add an artist
  * whose name a different Lidarr artist already has carries a `blockedReason`. Results keep the order of `tracks`.
+ * Every Lidarr and MusicBrainz call gets `signal`, and an abort rejects instead of failing songs.
  */
 export const resolveTracks = async (
   {
@@ -149,13 +154,14 @@ export const resolveTracks = async (
   }: ResolveTracksDependencies,
   tracks: StoredTrack[],
   mode: ReleaseMode,
+  signal?: AbortSignal,
 ): Promise<ResolvedTrack[]> => {
   const songs = tracks.map((track) => toSong(track, mode))
   const lookup = rememberingLookup(lidarr)
-  const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs), searchRecordings }
+  const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs, signal), searchRecordings, signal }
 
   const results = await mapWithConcurrency(songs, RESOLVE_CONCURRENCY, (song) => resolveSong(song, dependencies))
-  const artists = await listArtistsIfNeeded(lidarr, results, lookup)
+  const artists = await listArtistsIfNeeded(lidarr, results, lookup, signal)
 
   return results.map((result) => toResolvedTrack(result, lookup, artists))
 }

@@ -14,12 +14,13 @@ import {
 
 export type IsrcLookup = (isrc: string) => Promise<MbReleaseGroup[]>
 
-export type RecordingSearch = (artist: string, title: string) => Promise<MbReleaseGroup[]>
+export type RecordingSearch = (artist: string, title: string, signal?: AbortSignal) => Promise<MbReleaseGroup[]>
 
 interface ResolverDependencies {
   lidarr: LidarrAlbumLookup
   lookupIsrc: IsrcLookup
   searchRecordings?: RecordingSearch
+  signal?: AbortSignal
 }
 
 interface Found {
@@ -97,12 +98,12 @@ const failureFor = (error: unknown): Failure => {
 const findByReleaseGroup = async (
   groups: MbReleaseGroup[],
   song: SongToResolve,
-  lidarr: LidarrAlbumLookup,
+  { lidarr, signal }: ResolverDependencies,
 ): Promise<Found | null> => {
   const selection = pickReleaseGroup(groups, song)
   if (!selection) return null
 
-  const album = (await lidarr.lookupAlbums(`lidarr:${selection.group.id}`)).find(
+  const album = (await lidarr.lookupAlbums(`lidarr:${selection.group.id}`, signal)).find(
     ({ foreignAlbumId }) => foreignAlbumId === selection.group.id,
   )
 
@@ -113,15 +114,20 @@ const findByReleaseGroup = async (
  * Looks the song up by its ISRC. A failure does not stop the later stages, so it is returned for
  * reporting when they find nothing either.
  */
-const findByIsrc = async (song: SongToResolve, { lidarr, lookupIsrc }: ResolverDependencies): Promise<IsrcOutcome> => {
+const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<IsrcOutcome> => {
+  const { lookupIsrc, signal } = dependencies
   if (!song.isrc) return { found: null }
 
-  const groups = await lookupIsrc(song.isrc).catch((): null => null)
+  const groups = await lookupIsrc(song.isrc).catch((error: unknown): null => {
+    if (signal?.aborted) throw error
+    return null
+  })
   if (groups === null) return { found: null, failure: new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE) }
 
   try {
-    return { found: await findByReleaseGroup(groups, song, lidarr) }
+    return { found: await findByReleaseGroup(groups, song, dependencies) }
   } catch (failure) {
+    if (signal?.aborted) throw failure
     return { found: null, failure }
   }
 }
@@ -131,17 +137,16 @@ const findByIsrc = async (song: SongToResolve, { lidarr, lookupIsrc }: ResolverD
  * indexed, and confirms the chosen release group with Lidarr. A failed MusicBrainz search is
  * raised as a `MusicBrainzSearchError`.
  */
-const findByRecording = async (
-  song: SongToResolve,
-  { lidarr, searchRecordings }: ResolverDependencies,
-): Promise<Found | null> => {
+const findByRecording = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<Found | null> => {
+  const { searchRecordings, signal } = dependencies
   if (!searchRecordings || song.artist.trim() === '' || song.title.trim() === '') return null
 
-  const groups = await searchRecordings(song.artist, song.title).catch((): never => {
+  const groups = await searchRecordings(song.artist, song.title, signal).catch((error: unknown): never => {
+    if (signal?.aborted) throw error
     throw new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE)
   })
 
-  return findByReleaseGroup(groups, song, lidarr)
+  return findByReleaseGroup(groups, song, dependencies)
 }
 
 const isTermSpecificFailure = (error: unknown): boolean =>
@@ -152,7 +157,7 @@ const isTermSpecificFailure = (error: unknown): boolean =>
  * gives a qualifying match. A term Lidarr fails to search counts as having no results; the
  * song only errors when every term searched failed.
  */
-const findByText = async (song: SongToResolve, { lidarr }: ResolverDependencies): Promise<Found | null> => {
+const findByText = async (song: SongToResolve, { lidarr, signal }: ResolverDependencies): Promise<Found | null> => {
   const albumsByTerm = new Map<string, LidarrAlbum[]>()
   let lastFailure: unknown
   let hasSearched = false
@@ -162,7 +167,7 @@ const findByText = async (song: SongToResolve, { lidarr }: ResolverDependencies)
     if (cached) return cached
 
     try {
-      const albums = await lidarr.lookupAlbums(term)
+      const albums = await lidarr.lookupAlbums(term, signal)
       hasSearched = true
       albumsByTerm.set(term, albums)
 
@@ -209,10 +214,11 @@ const findByText = async (song: SongToResolve, { lidarr }: ResolverDependencies)
  */
 export const prefetchIsrcLookup = (
   songs: SongToResolve[],
-  lookupMany: (isrcs: string[]) => Promise<Map<string, MbReleaseGroup[]>>,
+  lookupMany: (isrcs: string[], signal?: AbortSignal) => Promise<Map<string, MbReleaseGroup[]>>,
+  signal?: AbortSignal,
 ): IsrcLookup => {
   const isrcs = songs.flatMap(({ isrc }) => (isrc ? [isrc] : []))
-  const pendingGroups = isrcs.length > 0 ? lookupMany(isrcs) : Promise.resolve(new Map<string, MbReleaseGroup[]>())
+  const pendingGroups = isrcs.length > 0 ? lookupMany(isrcs, signal) : Promise.resolve(new Map<string, MbReleaseGroup[]>())
   pendingGroups.catch((): void => undefined)
 
   return async (isrc: string): Promise<MbReleaseGroup[]> => (await pendingGroups).get(normaliseIsrc(isrc)) ?? []
@@ -225,7 +231,8 @@ export const prefetchIsrcLookup = (
  * `error` on the result rather than thrown, with an `errorKind` telling a busy or unreachable
  * service (`temporary`) from one that will not change on a retry (`permanent`). A failed ISRC
  * lookup does not stop the later stages, but when they find nothing it is reported in place of a
- * plain not-found.
+ * plain not-found. Every lookup gets the caller's `signal`; once it is aborted the abort is rethrown
+ * rather than reported as a failure of the song.
  */
 export const resolveSong = async (
   song: SongToResolve,
@@ -249,6 +256,7 @@ export const resolveSong = async (
 
     return isrcFailure === undefined ? unresolved : { ...unresolved, ...failureFor(isrcFailure) }
   } catch (error) {
+    if (dependencies.signal?.aborted) throw error
     return { ...unresolved, ...failureFor(error) }
   }
 }

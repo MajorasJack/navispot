@@ -239,4 +239,28 @@ describe('/api/sync/resolve', () => {
       ],
     });
   });
+
+  it('passes the request signal to the resolver', async () => {
+    const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
+    const resolveSpy = vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([]);
+    const request = postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' });
+
+    await POST(request);
+
+    expect(resolveSpy.mock.calls[0][3]).toBe(request.signal);
+  });
+
+  it('answers without results when the caller aborts while resolving', async () => {
+    const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
+    const controller = new AbortController();
+    vi.spyOn(resolveTracksModule, 'resolveTracks').mockImplementation(async () => {
+      controller.abort();
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    });
+    const request = new Request(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }), { signal: controller.signal });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(499);
+  });
 });

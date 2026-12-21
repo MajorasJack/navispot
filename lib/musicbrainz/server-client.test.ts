@@ -383,6 +383,31 @@ describe('musicbrainz server client', () => {
       await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc])).rejects.toThrow('MusicBrainz responded with status 500')
     })
 
+    it('passes the caller signal to the search', async () => {
+      fetchMock.mockImplementation(async () => searchResponse([]))
+      const controller = new AbortController()
+
+      await client.lookupReleaseGroupsByIsrcs([firstIsrc], controller.signal)
+      controller.abort()
+
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    })
+
+    it('rejects on a caller abort without caching anything', async () => {
+      const controller = new AbortController()
+      fetchMock.mockImplementationOnce(async () => {
+        controller.abort()
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      })
+      fetchMock.mockImplementation(async () => searchResponse([]))
+
+      await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc], controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(1000)
+      await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
     it('maps an invalid ISRC to an empty list without calling fetch', async () => {
       const groups = await client.lookupReleaseGroupsByIsrcs(['nope'])
 
@@ -753,6 +778,24 @@ describe('musicbrainz server client', () => {
         fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 500 })).mockResolvedValueOnce(jsonResponse({ recordings: [] }))
 
         await expect(client.searchReleaseGroupsByRecording(artist, title)).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(1000)
+        await client.searchReleaseGroupsByRecording(artist, title)
+
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      })
+
+      it('does not cache a search the caller aborted while it waited to retry', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        const controller = new AbortController()
+        fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 503 }))
+        fetchMock.mockImplementation(async () => jsonResponse({ recordings: [] }))
+
+        const aborted = client.searchReleaseGroupsByRecording(artist, title, controller.signal)
+        const failure = expect(aborted).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.advanceTimersByTimeAsync(100)
+        controller.abort()
+        await failure
         await vi.advanceTimersByTimeAsync(1000)
         await client.searchReleaseGroupsByRecording(artist, title)
 

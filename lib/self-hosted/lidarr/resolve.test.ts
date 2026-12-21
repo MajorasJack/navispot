@@ -40,7 +40,7 @@ describe('resolveSong', () => {
 
     const result = await resolveSong(buildSong(), { lidarr: buildLidarr(lookupAlbums), lookupIsrc })
 
-    expect(lookupAlbums).toHaveBeenCalledWith('lidarr:group-id')
+    expect(lookupAlbums).toHaveBeenCalledWith('lidarr:group-id', undefined)
     expect(result).toMatchObject({
       key: 'song-1',
       foundBy: 'isrc',
@@ -66,7 +66,7 @@ describe('resolveSong', () => {
     })
 
     expect(lookupIsrc).not.toHaveBeenCalled()
-    expect(lookupAlbums).toHaveBeenCalledWith('Daft Punk Discovery')
+    expect(lookupAlbums).toHaveBeenCalledWith('Daft Punk Discovery', undefined)
     expect(result.foundBy).toBe('text')
     expect(result.error).toBeUndefined()
   })
@@ -90,7 +90,7 @@ describe('resolveSong', () => {
 
     const result = await resolveSong(buildSong(), { lidarr: buildLidarr(lookupAlbums), lookupIsrc })
 
-    expect(lookupAlbums).toHaveBeenLastCalledWith('Daft Punk Discovery')
+    expect(lookupAlbums).toHaveBeenLastCalledWith('Daft Punk Discovery', undefined)
     expect(result.foundBy).toBe('text')
   })
 
@@ -165,7 +165,7 @@ describe('resolveSong', () => {
       lookupIsrc: vi.fn(),
     })
 
-    expect(lookupAlbums.mock.calls).toEqual([['Daft Punk One More Time'], ['One More Time'], ['Daft Punk Discovery']])
+    expect(lookupAlbums.mock.calls.map(([term]) => [term])).toEqual([['Daft Punk One More Time'], ['One More Time'], ['Daft Punk Discovery']])
     expect(result).toMatchObject({ foundBy: 'text', fellBackToAlbum: true, release: { foreignAlbumId: 'group-id' } })
   })
 
@@ -177,7 +177,7 @@ describe('resolveSong', () => {
       lookupIsrc: vi.fn(),
     })
 
-    expect(lookupAlbums.mock.calls).toEqual([
+    expect(lookupAlbums.mock.calls.map(([term]) => [term])).toEqual([
       ['Daft Punk One More Time (feat. Romanthony)'],
       ['Daft Punk One More Time'],
       ['One More Time'],
@@ -191,7 +191,7 @@ describe('resolveSong', () => {
 
     await resolveSong(buildSong({ isrc: undefined }), { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
 
-    expect(lookupAlbums.mock.calls).toEqual([['Daft Punk Discovery'], ['Discovery'], ['Daft Punk One More Time']])
+    expect(lookupAlbums.mock.calls.map(([term]) => [term])).toEqual([['Daft Punk Discovery'], ['Discovery'], ['Daft Punk One More Time']])
   })
 
   it('never searches the artist alone when the album is empty', async () => {
@@ -202,7 +202,7 @@ describe('resolveSong', () => {
       lookupIsrc: vi.fn(),
     })
 
-    expect(lookupAlbums.mock.calls).toEqual([['Knife Party Centipede'], ['Centipede']])
+    expect(lookupAlbums.mock.calls.map(([term]) => [term])).toEqual([['Knife Party Centipede'], ['Centipede']])
   })
 
   it('moves on to the next term when Lidarr answers 503 and finds the album', async () => {
@@ -336,8 +336,8 @@ describe('resolveSong MusicBrainz fallback', () => {
 
     const result = await resolveSong(song, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn(), searchRecordings })
 
-    expect(searchRecordings).toHaveBeenCalledWith('Disgracing', 'Hollow')
-    expect(lookupAlbums).toHaveBeenLastCalledWith('lidarr:group-ep')
+    expect(searchRecordings).toHaveBeenCalledWith('Disgracing', 'Hollow', undefined)
+    expect(lookupAlbums).toHaveBeenLastCalledWith('lidarr:group-ep', undefined)
     expect(result).toMatchObject({ foundBy: 'text', fellBackToAlbum: false, release: { foreignAlbumId: 'group-ep', title: 'Abyss' } })
   })
 
@@ -450,7 +450,7 @@ describe('prefetchIsrcLookup', () => {
       lookupMany,
     )
 
-    expect(lookupMany.mock.calls).toEqual([[['GBAYE0601498', 'USUM71703861']]])
+    expect(lookupMany.mock.calls.map(([isrcs]) => [isrcs])).toEqual([[['GBAYE0601498', 'USUM71703861']]])
   })
 
   it('does not look anything up when no song has an ISRC', () => {
@@ -489,5 +489,75 @@ describe('prefetchIsrcLookup', () => {
     const result = await resolveSong(buildSong(), { lidarr: buildLidarr(lookupAlbums), lookupIsrc })
 
     expect(result).toMatchObject({ foundBy: 'text', release: { foreignAlbumId: 'group-id' } })
+  })
+})
+
+describe('resolveSong with a caller signal', () => {
+  const abortedSignal = (): AbortSignal => {
+    const controller = new AbortController()
+    controller.abort()
+    return controller.signal
+  }
+  const abortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError')
+
+  it('passes the signal to the Lidarr lookups and the recording search', async () => {
+    const signal = new AbortController().signal
+    const lookupAlbums = vi.fn().mockResolvedValue([])
+    const searchRecordings = vi.fn().mockResolvedValue([])
+
+    await resolveSong(buildSong({ isrc: undefined }), { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn(), searchRecordings, signal })
+
+    expect({
+      lidarrSignals: lookupAlbums.mock.calls.every(([, passed]) => passed === signal),
+      recordingSignal: searchRecordings.mock.calls[0][2],
+    }).toEqual({ lidarrSignals: true, recordingSignal: signal })
+  })
+
+  it('rejects instead of reporting MusicBrainz as busy when the ISRC lookup was aborted', async () => {
+    const signal = abortedSignal()
+
+    const resolving = resolveSong(buildSong(), {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
+      lookupIsrc: vi.fn().mockRejectedValue(abortError()),
+      signal,
+    })
+
+    await expect(resolving).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('rejects instead of reporting MusicBrainz as busy when the recording search was aborted', async () => {
+    const signal = abortedSignal()
+
+    const resolving = resolveSong(buildSong({ isrc: undefined }), {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
+      lookupIsrc: vi.fn(),
+      searchRecordings: vi.fn().mockRejectedValue(abortError()),
+      signal,
+    })
+
+    await expect(resolving).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('rejects instead of reporting an error when a Lidarr lookup was aborted', async () => {
+    const signal = abortedSignal()
+
+    const resolving = resolveSong(buildSong({ isrc: undefined }), {
+      lidarr: buildLidarr(vi.fn().mockRejectedValue(abortError())),
+      lookupIsrc: vi.fn(),
+      signal,
+    })
+
+    await expect(resolving).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+describe('prefetchIsrcLookup with a caller signal', () => {
+  it('passes the signal to the batched lookup', () => {
+    const signal = new AbortController().signal
+    const lookupMany = vi.fn().mockResolvedValue(new Map())
+
+    prefetchIsrcLookup([buildSong()], lookupMany, signal)
+
+    expect(lookupMany.mock.calls[0][1]).toBe(signal)
   })
 })

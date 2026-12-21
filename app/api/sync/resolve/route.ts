@@ -9,6 +9,8 @@ export const runtime = 'nodejs';
 
 const MISSING_STATES: readonly TrackState[] = ['not-found', 'unavailable'];
 
+const CLIENT_CLOSED_REQUEST = 499;
+
 const unresolved = (position: number, error: string): ResolvedTrack => ({
   position,
   release: null,
@@ -25,7 +27,8 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * positions come back with an error saying the song is not missing or not in the playlist. Answers 200 with `{ results }` in the order
  * the positions were given, 400 for an invalid body or more than 20 positions, 404 when the playlist is not
  * synced, and 409 when Lidarr is not configured. A Lidarr failure is a per-song error, redacted, whose
- * `errorKind` says whether it is `temporary` (a busy or unreachable service) or `permanent`. The store
+ * `errorKind` says whether it is `temporary` (a busy or unreachable service) or `permanent`. The request's signal
+ * reaches every Lidarr and MusicBrainz call, so a caller that goes away stops the work; it is answered 499. The store
  * and resolver modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {
@@ -55,9 +58,14 @@ export const POST = async (request: Request): Promise<Response> => {
     const track = tracksByPosition.get(position);
     return track && track.lastMatchedAt !== null && MISSING_STATES.includes(track.state) ? [track] : [];
   });
-  const resolvedByPosition = new Map(
-    (await resolveTracks({ lidarr: selfHostedRuntime.lidarr }, missingTracks, mode)).map((result) => [result.position, result])
-  );
+  let resolvedTracks: ResolvedTrack[];
+  try {
+    resolvedTracks = await resolveTracks({ lidarr: selfHostedRuntime.lidarr }, missingTracks, mode, request.signal);
+  } catch (error) {
+    if (request.signal.aborted) return new Response(null, { status: CLIENT_CLOSED_REQUEST });
+    throw error;
+  }
+  const resolvedByPosition = new Map(resolvedTracks.map((result) => [result.position, result]));
   const secrets = selfHostedSecrets(selfHostedRuntime.config);
 
   const results = positions.map((position): ResolvedTrack => {

@@ -73,5 +73,5 @@ export class LidarrError extends Error {
 }
 
 export interface LidarrAlbumLookup {
-  lookupAlbums(term: string): Promise<LidarrAlbum[]>
+  lookupAlbums(term: string, signal?: AbortSignal): Promise<LidarrAlbum[]>
 }

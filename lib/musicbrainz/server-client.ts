@@ -183,11 +183,11 @@ const readSearch = async (url: string, signal?: AbortSignal): Promise<MbRecordin
   })) as MbRecordingSearchResponse
 }
 
-const searchRecordings = async (isrcs: string[]): Promise<MbRecording[]> => {
+const searchRecordings = async (isrcs: string[], signal?: AbortSignal): Promise<MbRecording[]> => {
   const recordings: MbRecording[] = []
 
   for (let page = 0; page < MAXIMUM_PAGES; page += 1) {
-    const { count = 0, recordings: pageRecordings = [] } = await readSearch(buildSearchUrl(isrcs, recordings.length))
+    const { count = 0, recordings: pageRecordings = [] } = await readSearch(buildSearchUrl(isrcs, recordings.length), signal)
     recordings.push(...pageRecordings)
     if (pageRecordings.length === 0 || recordings.length >= count) break
   }
@@ -214,10 +214,10 @@ const mergeReleaseGroups = (groups: Map<string, MbReleaseGroup>, recording: MbRe
   }
 }
 
-const lookUpChunk = async (isrcs: string[]): Promise<Map<string, MbReleaseGroup[]>> => {
+const lookUpChunk = async (isrcs: string[], signal?: AbortSignal): Promise<Map<string, MbReleaseGroup[]>> => {
   const groupsByIsrc = new Map(isrcs.map((isrc) => [isrc, new Map<string, MbReleaseGroup>()]))
 
-  for (const recording of await searchRecordings(isrcs)) {
+  for (const recording of await searchRecordings(isrcs, signal)) {
     for (const isrc of new Set((recording.isrcs ?? []).map(normaliseIsrc))) {
       const groups = groupsByIsrc.get(isrc)
       if (groups) mergeReleaseGroups(groups, recording)
@@ -231,9 +231,13 @@ const lookUpChunk = async (isrcs: string[]): Promise<Map<string, MbReleaseGroup[
  * Looks up the release groups of every given ISRC, searching MusicBrainz for up to 25 ISRCs
  * per request. The result is keyed by the normalised (trimmed, upper case) ISRC and holds an
  * entry for every ISRC given: an empty list when it is malformed or MusicBrainz has no
- * recording for it. Results are cached for 24 hours; failures are not cached and reject.
+ * recording for it. Results are cached for 24 hours; failures, including an abort from the caller's
+ * signal, are not cached and reject.
  */
-export const lookupReleaseGroupsByIsrcs = async (isrcs: string[]): Promise<Map<string, MbReleaseGroup[]>> => {
+export const lookupReleaseGroupsByIsrcs = async (
+  isrcs: string[],
+  signal?: AbortSignal,
+): Promise<Map<string, MbReleaseGroup[]>> => {
   const requested = [...new Set(isrcs.map(normaliseIsrc))]
   const results = new Map<string, MbReleaseGroup[]>()
   const uncached: string[] = []
@@ -248,7 +252,7 @@ export const lookupReleaseGroupsByIsrcs = async (isrcs: string[]): Promise<Map<s
   }
 
   for (let start = 0; start < uncached.length; start += ISRCS_PER_REQUEST) {
-    for (const [isrc, groups] of await lookUpChunk(uncached.slice(start, start + ISRCS_PER_REQUEST))) {
+    for (const [isrc, groups] of await lookUpChunk(uncached.slice(start, start + ISRCS_PER_REQUEST), signal)) {
       releaseGroupsByIsrcCache.set(isrc, groups)
       results.set(isrc, groups)
     }
