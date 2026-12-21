@@ -17,6 +17,8 @@ const jsonResponse = (body: unknown, status: number = 200): Response =>
 
 const playlistTrack: PlaylistTrackSummary = {
   position: 0,
+  trackKey: 'spotify:track:track-a',
+  spotifyTrackId: 'track-a',
   title: 'Song A',
   artists: ['Artist A'],
   album: 'Album A',

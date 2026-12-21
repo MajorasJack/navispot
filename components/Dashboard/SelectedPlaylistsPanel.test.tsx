@@ -6,8 +6,20 @@ import type { SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import type { LidarrCheck } from '@/lib/self-hosted/types';
 
 vi.mock('@/components/SelfHosted/LidarrReviewDialog', () => ({
-  LidarrReviewDialog: ({ playlistName, onRequested, onClose }: { playlistName: string; onRequested: () => void; onClose: () => void }) => (
-    <div role="dialog" aria-label={`Review ${playlistName}`}>
+  LidarrReviewDialog: ({
+    playlistName,
+    harmonyUrl,
+    lidarrUrl,
+    onRequested,
+    onClose,
+  }: {
+    playlistName: string;
+    harmonyUrl?: string | null;
+    lidarrUrl?: string | null;
+    onRequested: () => void;
+    onClose: () => void;
+  }) => (
+    <div role="dialog" aria-label={`Review ${playlistName}`} data-harmony-url={harmonyUrl ?? ''} data-lidarr-url={lidarrUrl ?? ''}>
       <button
         onClick={() => {
           onRequested();
@@ -131,6 +143,19 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
 
     expect(screen.getByRole('dialog', { name: 'Review Road Trip' })).toBeTruthy();
+  });
+
+  it('gives the review dialog the Harmony and Lidarr addresses from the status', () => {
+    const serverSync = selfHosted(authorisedLidarr);
+    renderPanel([exportedRow()], {
+      ...serverSync,
+      status: { ...serverSync.status, enabled: true, harmonyUrl: 'https://harmony.example.test', lidarrUrl: 'http://lidarr.example.test' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Review Road Trip' });
+    expect([dialog.dataset.harmonyUrl, dialog.dataset.lidarrUrl]).toEqual(['https://harmony.example.test', 'http://lidarr.example.test']);
   });
 
   it('uses the singular label for one missing song', () => {

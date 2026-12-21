@@ -342,8 +342,38 @@ describe('playlist store', () => {
       linkTrack(snapshot.spotifyPlaylistId, 1, 'wanted', releaseRequestId);
 
       expect(listPlaylistTracks(database, snapshot.spotifyPlaylistId)).toEqual([
-        { position: 0, title: tracks[0].title, artists: tracks[0].artists, album: tracks[0].album, state: 'not-found', releaseRequestId: null, lastMatchedAt: null },
-        { position: 1, title: tracks[1].title, artists: tracks[1].artists, album: tracks[1].album, state: 'wanted', releaseRequestId, lastMatchedAt: null },
+        {
+          position: 0,
+          trackKey: tracks[0].trackKey,
+          spotifyTrackId: tracks[0].spotifyTrackId,
+          title: tracks[0].title,
+          artists: tracks[0].artists,
+          album: tracks[0].album,
+          state: 'not-found',
+          releaseRequestId: null,
+          lastMatchedAt: null,
+        },
+        {
+          position: 1,
+          trackKey: tracks[1].trackKey,
+          spotifyTrackId: tracks[1].spotifyTrackId,
+          title: tracks[1].title,
+          artists: tracks[1].artists,
+          album: tracks[1].album,
+          state: 'wanted',
+          releaseRequestId,
+          lastMatchedAt: null,
+        },
+      ]);
+    });
+
+    it('gives no Spotify track id for a local track', () => {
+      const localTrack = buildTrack({ spotifyTrackId: null, trackKey: `local:${randomText('fingerprint')}` });
+      const snapshot = buildSnapshot([localTrack]);
+      saveSnapshot(database, snapshot, FIRST_SAVE);
+
+      expect(listPlaylistTracks(database, snapshot.spotifyPlaylistId)?.map(({ trackKey, spotifyTrackId }) => ({ trackKey, spotifyTrackId }))).toEqual([
+        { trackKey: localTrack.trackKey, spotifyTrackId: null },
       ]);
     });
 

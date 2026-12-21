@@ -68,6 +68,8 @@ export interface RequestItem {
 
 export interface PlaylistTrackSummary {
   position: number;
+  trackKey: string;
+  spotifyTrackId: string | null;
   title: string;
   artists: string[];
   album: string;
@@ -86,6 +88,8 @@ export interface ResolvedTrack {
     year: number | null;
     inLidarr: boolean;
     complete: boolean;
+    /** True when Lidarr has downloaded the release and is waiting to import it, or failed to: it cannot be requested. */
+    waitingForImport: boolean;
     /** Why the release cannot be requested, such as an artist name Lidarr already has for a different artist. */
     blockedReason?: string;
   } | null;

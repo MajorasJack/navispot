@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import { resolveTracks } from './resolve-tracks'
+import type { LidarrQueueItem } from './client'
 import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
@@ -45,6 +46,14 @@ const groupFor = (album: LidarrAlbum): MbReleaseGroup => ({
 
 const noRecordings = vi.fn().mockResolvedValue([])
 
+const queueItemFor = (albumId: number, trackedDownloadState: string): LidarrQueueItem => ({
+  id: Math.floor(Math.random() * 1000) + 1,
+  albumId,
+  trackedDownloadState,
+  statusMessage: null,
+  added: null,
+})
+
 describe('resolveTracks', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -78,6 +87,7 @@ describe('resolveTracks', () => {
           year,
           inLidarr: true,
           complete: true,
+          waitingForImport: false,
         },
         foundBy: 'isrc',
         fellBackToAlbum: false,
@@ -331,6 +341,63 @@ describe('resolveTracks', () => {
 
       expect(result.release).toMatchObject({ foreignAlbumId: album.foreignAlbumId })
       expect(result.release?.blockedReason).toBeUndefined()
+    })
+  })
+
+  describe('downloads waiting for import', () => {
+    const resolveHeldAlbum = async (getQueue: () => Promise<LidarrQueueItem[]>, albumId: number) => {
+      const track = buildTrack(0)
+      const album = albumFor(track, { id: albumId })
+
+      const [result] = await resolveTracks(
+        { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]), getQueue }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        [track],
+        'full-release',
+      )
+      return result
+    }
+
+    it('marks a release whose Lidarr album has a download Lidarr failed to import as waiting for import', async () => {
+      const albumId = Math.floor(Math.random() * 1000) + 1
+
+      const result = await resolveHeldAlbum(vi.fn().mockResolvedValue([queueItemFor(albumId, 'importFailed')]), albumId)
+
+      expect(result.release?.waitingForImport).toBe(true)
+    })
+
+    it('does not mark a release whose Lidarr album is still downloading', async () => {
+      const albumId = Math.floor(Math.random() * 1000) + 1
+
+      const result = await resolveHeldAlbum(vi.fn().mockResolvedValue([queueItemFor(albumId, 'downloading')]), albumId)
+
+      expect(result.release?.waitingForImport).toBe(false)
+    })
+
+    it('does not mark a release whose Lidarr album has no queue record', async () => {
+      const albumId = Math.floor(Math.random() * 1000) + 1
+
+      const result = await resolveHeldAlbum(vi.fn().mockResolvedValue([queueItemFor(albumId + 1, 'importPending')]), albumId)
+
+      expect(result.release?.waitingForImport).toBe(false)
+    })
+
+    it('still resolves the songs when the queue cannot be read', async () => {
+      const albumId = Math.floor(Math.random() * 1000) + 1
+
+      const result = await resolveHeldAlbum(vi.fn().mockRejectedValue(new LidarrError('bad-response', 'status 500', 500)), albumId)
+
+      expect(result.release).toMatchObject({ inLidarr: true, waitingForImport: false })
+    })
+
+    it('reads the queue once for several releases', async () => {
+      const tracks = [buildTrack(0), buildTrack(1)]
+      const albums = tracks.map((track, index) => albumFor(track, { id: index + 1 }))
+      const lookupAlbums = vi.fn((term: string) => Promise.resolve(albums.filter((album) => term.includes(album.artist.artistName))))
+      const getQueue = vi.fn().mockResolvedValue([])
+
+      await resolveTracks({ lidarr: { lookupAlbums, getQueue }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, tracks, 'full-release')
+
+      expect(getQueue).toHaveBeenCalledTimes(1)
     })
   })
 

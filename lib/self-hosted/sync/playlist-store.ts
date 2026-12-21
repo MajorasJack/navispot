@@ -266,14 +266,19 @@ export const listPlaylistTracks = (database: DatabaseSync, spotifyPlaylistId: st
   return (
     database
       .prepare(
-        `SELECT position, title, artists_json, album, state, release_request_id, last_matched_at
+        `SELECT position, spotify_track_id, track_key, title, artists_json, album, state, release_request_id, last_matched_at
          FROM playlist_tracks WHERE spotify_playlist_id = ? ORDER BY position`
       )
-      .all(spotifyPlaylistId) as unknown as (Pick<TrackRow, 'position' | 'title' | 'artists_json' | 'album' | 'state' | 'last_matched_at'> & {
+      .all(spotifyPlaylistId) as unknown as (Pick<
+      TrackRow,
+      'position' | 'spotify_track_id' | 'track_key' | 'title' | 'artists_json' | 'album' | 'state' | 'last_matched_at'
+    > & {
       release_request_id: number | null;
     })[]
-  ).map(({ position, title, artists_json, album, state, release_request_id, last_matched_at }) => ({
+  ).map(({ position, spotify_track_id, track_key, title, artists_json, album, state, release_request_id, last_matched_at }) => ({
     position,
+    trackKey: track_key,
+    spotifyTrackId: spotify_track_id === track_key ? null : spotify_track_id,
     title,
     artists: JSON.parse(artists_json) as string[],
     album,

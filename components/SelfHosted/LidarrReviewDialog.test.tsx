@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { LidarrReviewDialog } from './LidarrReviewDialog';
-import { fetchPlaylistTracks, resolveMissing, submitRequests } from '@/lib/self-hosted/lidarr-client';
-import type { PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
+import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
+import type { ListedWait, PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
 
 const showSuccess = vi.fn();
 const showError = vi.fn();
@@ -15,14 +15,26 @@ vi.mock('@/lib/self-hosted/lidarr-client', () => ({
   fetchPlaylistTracks: vi.fn(),
   resolveMissing: vi.fn(),
   submitRequests: vi.fn(),
+  fetchWaits: vi.fn(),
+  startWait: vi.fn(),
+  cancelWait: vi.fn(),
 }));
 
 const fetchTracksMock = vi.mocked(fetchPlaylistTracks);
 const resolveMock = vi.mocked(resolveMissing);
 const submitMock = vi.mocked(submitRequests);
+const fetchWaitsMock = vi.mocked(fetchWaits);
+const startWaitMock = vi.mocked(startWait);
+const cancelWaitMock = vi.mocked(cancelWait);
+const getTrack = vi.fn();
+
+const HARMONY_URL = 'https://harmony.example.test';
+const LIDARR_URL = 'http://lidarr.example.test';
 
 const playlistTrack = (position: number): PlaylistTrackSummary => ({
   position,
+  trackKey: `spotify:track:track-${position}`,
+  spotifyTrackId: `track-${position}`,
   title: `Song ${position}`,
   artists: [`Artist ${position}`],
   album: `Album ${position}`,
@@ -45,6 +57,7 @@ const resolvedOn = (
     year: 2019,
     inLidarr: false,
     complete: false,
+    waitingForImport: false,
     ...overrides,
   },
   foundBy: 'isrc',
@@ -72,8 +85,36 @@ const busy = (position: number): ResolvedTrack => ({
 const onClose = vi.fn();
 const onRequested = vi.fn();
 
+const waitOn = (track: PlaylistTrackSummary): ListedWait => ({
+  trackKey: track.trackKey,
+  mode: 'full-release',
+  startedAt: '2026-12-21T10:00:00.000Z',
+  nextCheckAt: '2026-12-21T11:00:00.000Z',
+  checks: 0,
+  lastError: null,
+  tracks: [{ spotifyPlaylistId: 'playlist-1', position: track.position, title: track.title, artists: track.artists, spotifyTrackId: track.spotifyTrackId }],
+});
+
 const renderDialog = () =>
-  render(<LidarrReviewDialog spotifyPlaylistId="playlist-1" playlistName="Road Trip" accessCode="secret-code" onClose={onClose} onRequested={onRequested} />);
+  render(
+    <LidarrReviewDialog
+      spotifyPlaylistId="playlist-1"
+      playlistName="Road Trip"
+      accessCode="secret-code"
+      harmonyUrl={HARMONY_URL}
+      lidarrUrl={LIDARR_URL}
+      spotify={{ getTrack }}
+      onClose={onClose}
+      onRequested={onRequested}
+    />,
+  );
+
+const renderNotFound = async (track: PlaylistTrackSummary) => {
+  fetchTracksMock.mockResolvedValue([track]);
+  resolveMock.mockResolvedValue([unresolved(track.position, 'No release found')]);
+  renderDialog();
+  return screen.findByRole('region', { name: 'Not found in Lidarr' });
+};
 
 describe('LidarrReviewDialog', () => {
   beforeEach(() => {
@@ -84,6 +125,87 @@ describe('LidarrReviewDialog', () => {
     showError.mockReset();
     onClose.mockReset();
     onRequested.mockReset();
+    fetchWaitsMock.mockReset().mockResolvedValue([]);
+    startWaitMock.mockReset();
+    cancelWaitMock.mockReset();
+    getTrack.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows a release Lidarr is waiting to import with a link to its queue, and cannot request it', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([resolvedOn(0, 'held-album', { inLidarr: true, waitingForImport: true })]);
+
+    renderDialog();
+
+    const row = await screen.findByRole('group', { name: 'Title held-album' });
+    expect({
+      link: within(row).getByRole('link', { name: 'Downloaded, waiting for import in Lidarr' }).getAttribute('href'),
+      checkbox: (within(row).getByRole('checkbox') as HTMLInputElement).disabled,
+    }).toEqual({ link: `${LIDARR_URL}/activity/queue`, checkbox: true });
+  });
+
+  it('opens Harmony for a not-found song and starts waiting for it', async () => {
+    const tab = { close: vi.fn(), opener: {}, location: { href: 'about:blank' } };
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+    getTrack.mockResolvedValue({ id: 'track-0', name: 'Song 0', artists: [], album: { id: 'album-x', name: 'Album' }, duration_ms: 1000, external_ids: {} });
+    startWaitMock.mockResolvedValue(waitOn(playlistTrack(0)));
+    const section = await renderNotFound(playlistTrack(0));
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Add to MusicBrainz' }));
+
+    expect(await screen.findByRole('region', { name: 'Waiting for MusicBrainz' })).toBeTruthy();
+    expect({ opened: openSpy.mock.calls[0], href: tab.location.href, wait: startWaitMock.mock.calls[0][0] }).toEqual({
+      opened: ['about:blank', '_blank'],
+      href: `${HARMONY_URL}/release?url=${encodeURIComponent('https://open.spotify.com/album/album-x')}`,
+      wait: { spotifyPlaylistId: 'playlist-1', position: 0, mode: 'full-release' },
+    });
+  });
+
+  it('shows songs already waiting for MusicBrainz when it opens', async () => {
+    fetchWaitsMock.mockResolvedValue([waitOn(playlistTrack(0))]);
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([unresolved(0, 'No release found')]);
+
+    renderDialog();
+
+    expect((await screen.findByRole('region', { name: 'Waiting for MusicBrainz' })).textContent).toContain('Song 0');
+  });
+
+  it('cancels the wait when Undo is pressed', async () => {
+    fetchWaitsMock.mockResolvedValue([waitOn(playlistTrack(0))]);
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([unresolved(0, 'No release found')]);
+    cancelWaitMock.mockResolvedValue();
+    renderDialog();
+    const section = await screen.findByRole('region', { name: 'Waiting for MusicBrainz' });
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Undo' }));
+
+    await vi.waitFor(() => expect(cancelWaitMock).toHaveBeenCalledWith('spotify:track:track-0', 'secret-code'));
+  });
+
+  it('disables Add to MusicBrainz for a song without a Spotify track id', async () => {
+    const section = await renderNotFound({ ...playlistTrack(0), trackKey: 'local:fingerprint', spotifyTrackId: null });
+
+    const button = within(section).getByRole('button', { name: 'Add to MusicBrainz' }) as HTMLButtonElement;
+    expect({ disabled: button.disabled, title: button.title }).toEqual({ disabled: true, title: 'Spotify has no album for this song' });
+  });
+
+  it('closes the Harmony tab and disables Add to MusicBrainz when Spotify has no album for the song', async () => {
+    const tab = { close: vi.fn(), opener: {}, location: { href: 'about:blank' } };
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+    getTrack.mockResolvedValue({ id: 'track-0', name: 'Song 0', artists: [], album: { id: null, name: 'Album' }, duration_ms: 1000, external_ids: {} });
+    const section = await renderNotFound(playlistTrack(0));
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Add to MusicBrainz' }));
+
+    await vi.waitFor(() => expect(tab.close).toHaveBeenCalled());
+    const button = within(section).getByRole('button', { name: 'Add to MusicBrainz' }) as HTMLButtonElement;
+    expect({ disabled: button.disabled, title: button.title }).toEqual({ disabled: true, title: 'Spotify has no album for this song' });
   });
 
   it('shows how many songs it has looked up while resolving', async () => {

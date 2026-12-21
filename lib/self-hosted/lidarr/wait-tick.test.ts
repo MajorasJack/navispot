@@ -36,6 +36,7 @@ const buildRelease = (): NonNullable<ResolvedTrack['release']> => ({
   year: 2026,
   inLidarr: false,
   complete: false,
+  waitingForImport: false,
 })
 
 const found = (position: number, release = buildRelease()): ResolvedTrack => ({

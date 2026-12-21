@@ -9,7 +9,7 @@ import { isAlbumComplete } from './start-request'
 import type { LidarrAlbum, LidarrAlbumLookup, LidarrArtist, ResolveResult, SongToResolve } from './types'
 
 export interface ResolveTracksDependencies {
-  lidarr: Pick<LidarrClient, 'lookupAlbums'> & Partial<Pick<LidarrClient, 'listArtists'>>
+  lidarr: Pick<LidarrClient, 'lookupAlbums'> & Partial<Pick<LidarrClient, 'listArtists' | 'getQueue'>>
   lookupIsrcs?: typeof lookupReleaseGroupsByIsrcs
   searchRecordings?: RecordingSearch
 }
@@ -19,6 +19,9 @@ interface RememberingLookup extends LidarrAlbumLookup {
 }
 
 const RESOLVE_CONCURRENCY = 4
+
+/** Queue states of a download that has finished and is waiting for Lidarr to import it, or failed to. */
+const WAITING_FOR_IMPORT_STATES: ReadonlySet<string> = new Set(['importPending', 'importing', 'importFailed', 'importBlocked'])
 
 const toSong = (track: StoredTrack, mode: ReleaseMode): SongToResolve => ({
   key: String(track.position),
@@ -100,6 +103,25 @@ const listArtistsIfNeeded = async (
       })
     : []
 
+/**
+ * Reads Lidarr's queue once when any resolved release is in Lidarr, and gives the Lidarr album ids with a
+ * download waiting for import. A failed read gives none, so the resolve still succeeds.
+ */
+const readAlbumsWaitingForImport = async (
+  lidarr: ResolveTracksDependencies['lidarr'],
+  results: ResolveResult[],
+  signal?: AbortSignal,
+): Promise<ReadonlySet<number>> => {
+  if (!lidarr.getQueue || !results.some(({ release }) => release?.lidarrAlbumId !== undefined)) return new Set()
+  try {
+    const queue = await lidarr.getQueue(signal)
+    return new Set(queue.filter((item) => WAITING_FOR_IMPORT_STATES.has(item.trackedDownloadState)).map((item) => item.albumId))
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return new Set()
+  }
+}
+
 interface ArtistChecks {
   artists: LidarrArtist[]
   newArtistClashes: Set<string>
@@ -119,6 +141,7 @@ const toResolvedTrack = (
   result: ResolveResult,
   lookup: RememberingLookup,
   checks: ArtistChecks,
+  albumsWaitingForImport: ReadonlySet<number>,
 ): ResolvedTrack => {
   const { key, release, foundBy, fellBackToAlbum, error, errorKind } = result
   const album = release ? lookup.albumFor(release.foreignAlbumId) : undefined
@@ -135,6 +158,7 @@ const toResolvedTrack = (
       year: release.year ?? null,
       inLidarr,
       complete: inLidarr && album !== undefined && isAlbumComplete(album),
+      waitingForImport: release.lidarrAlbumId !== undefined && albumsWaitingForImport.has(release.lidarrAlbumId),
       ...(blockedReason === undefined ? {} : { blockedReason }),
     },
     foundBy,
@@ -152,7 +176,8 @@ const toResolvedTrack = (
  * has not indexed. Songs are resolved a few at a time and share Lidarr searches for the same
  * term. A song that fails carries its error without failing the others. A release that would add an artist
  * whose name a different Lidarr artist, or a different new artist of another release here, already has carries
- * a `blockedReason`. Results keep the order of `tracks`.
+ * a `blockedReason`. A release whose Lidarr album has a download waiting for import, or that Lidarr failed to
+ * import, is `waitingForImport`; Lidarr's queue is read once for this. Results keep the order of `tracks`.
  * Every Lidarr and MusicBrainz call gets `signal`, and an abort rejects instead of failing songs.
  */
 export const resolveTracks = async (
@@ -170,10 +195,13 @@ export const resolveTracks = async (
   const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs, signal), searchRecordings, signal }
 
   const results = await mapWithConcurrency(songs, RESOLVE_CONCURRENCY, (song) => resolveSong(song, dependencies))
-  const artists = await listArtistsIfNeeded(lidarr, results, lookup, signal)
+  const [artists, albumsWaitingForImport] = await Promise.all([
+    listArtistsIfNeeded(lidarr, results, lookup, signal),
+    readAlbumsWaitingForImport(lidarr, results, signal),
+  ])
   const newArtistClashes = findNewArtistClashes(
     results.flatMap((result) => (result.release && addsNewArtist(result, lookup) ? [result.release] : [])),
   )
 
-  return results.map((result) => toResolvedTrack(result, lookup, { artists, newArtistClashes }))
+  return results.map((result) => toResolvedTrack(result, lookup, { artists, newArtistClashes }, albumsWaitingForImport))
 }

@@ -1,17 +1,30 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, type ReactNode } from "react"
 import { useToast } from "@/components/Toast"
 import { countOf, useLidarrReview, type ReviewRow, type UnresolvedSong } from "@/components/SelfHosted/useLidarrReview"
 import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
+import { spotifyClient, type SpotifyClient } from "@/lib/spotify/client"
 
 export interface LidarrReviewDialogProps {
   spotifyPlaylistId: string
   playlistName: string
   accessCode: string
+  /** Harmony's base URL; without it, not-found songs get no Add to MusicBrainz button. */
+  harmonyUrl?: string | null
+  /** Lidarr's base URL, for the link to its queue. */
+  lidarrUrl?: string | null
+  spotify?: Pick<SpotifyClient, "getTrack">
   onClose: () => void
   onRequested?: () => void
 }
+
+const WAITING_FOR_IMPORT_LABEL = "Downloaded, waiting for import in Lidarr"
+
+const NO_SPOTIFY_ALBUM_TITLE = "Spotify has no album for this song"
+
+const SMALL_BUTTON_CLASSES =
+  "px-3 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
 
 const MODE_LABELS: Record<ReleaseMode, string> = {
   "full-release": "Full release",
@@ -29,12 +42,13 @@ const Tag = ({ label }: { label: string }): React.JSX.Element => (
 
 interface ReleaseRowProps {
   row: ReviewRow
+  lidarrUrl: string | null
   isDisabled: boolean
   onToggle: () => void
   onSwitchMode: (mode: ReleaseMode) => void
 }
 
-const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps): React.JSX.Element => (
+const ReleaseRow = ({ row, lidarrUrl, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps): React.JSX.Element => (
   <li
     role="group"
     aria-label={row.albumTitle}
@@ -44,7 +58,7 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
       type="checkbox"
       checked={row.isTicked}
       onChange={onToggle}
-      disabled={isDisabled || row.isSwitching || row.blockedReason !== null}
+      disabled={isDisabled || row.isSwitching || row.blockedReason !== null || row.waitingForImport}
       aria-label={`Request ${row.albumTitle}`}
       className="mt-1 rounded border-zinc-300 dark:border-zinc-600"
     />
@@ -55,6 +69,17 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
         {row.complete && <Tag label="Already downloaded" />}
       </div>
       <p className="text-xs text-zinc-500 dark:text-zinc-400">{describeRelease(row)}</p>
+      {row.waitingForImport && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          {lidarrUrl ? (
+            <a href={`${lidarrUrl}/activity/queue`} target="_blank" rel="noopener noreferrer" className="underline hover:no-underline">
+              {WAITING_FOR_IMPORT_LABEL}
+            </a>
+          ) : (
+            WAITING_FOR_IMPORT_LABEL
+          )}
+        </p>
+      )}
       {row.blockedReason !== null && (
         <p className="text-xs text-amber-700 dark:text-amber-400">{row.blockedReason}</p>
       )}
@@ -88,13 +113,21 @@ const ReleaseRow = ({ row, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps
   </li>
 )
 
-const UnresolvedList = ({ songs }: { songs: UnresolvedSong[] }): React.JSX.Element => (
+interface UnresolvedListProps {
+  songs: UnresolvedSong[]
+  renderAction?: (song: UnresolvedSong) => ReactNode
+}
+
+const UnresolvedList = ({ songs, renderAction }: UnresolvedListProps): React.JSX.Element => (
   <ul className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
     {songs.map((song) => (
-      <li key={song.position}>
-        <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
-        {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
-        {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
+      <li key={song.position} className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
+          {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
+          {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
+        </div>
+        {renderAction?.(song)}
       </li>
     ))}
   </ul>
@@ -103,7 +136,10 @@ const UnresolvedList = ({ songs }: { songs: UnresolvedSong[] }): React.JSX.Eleme
 /**
  * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
  * confirm which to request. Nothing is requested until Confirm is pressed. Songs whose lookup failed because
- * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again.
+ * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again. A release Lidarr has
+ * downloaded and is waiting to import cannot be requested, and links to Lidarr's queue. A song not found gets
+ * Add to MusicBrainz, which opens Harmony in a new tab and moves the song to Waiting for MusicBrainz, where Undo
+ * puts it back.
  *
  * Closing the dialog, by Cancel, the backdrop or Escape, aborts every request in flight.
  */
@@ -111,11 +147,14 @@ export function LidarrReviewDialog({
   spotifyPlaylistId,
   playlistName,
   accessCode,
+  harmonyUrl = null,
+  lidarrUrl = null,
+  spotify = spotifyClient,
   onClose,
   onRequested,
 }: LidarrReviewDialogProps): React.JSX.Element {
   const toast = useToast()
-  const review = useLidarrReview({ spotifyPlaylistId, accessCode })
+  const review = useLidarrReview({ spotifyPlaylistId, accessCode, spotify, harmonyUrl })
   const panelRef = useRef<HTMLDivElement>(null)
   const isBusy = review.phase !== "ready" || review.isSubmitting || review.isRetrying
 
@@ -143,11 +182,40 @@ export function LidarrReviewDialog({
     onClose()
   }
 
+  const handleAddToMusicBrainz = (position: number): void => {
+    void review.addToMusicBrainz(position, window.open("about:blank", "_blank"))
+  }
+
+  const renderAddToMusicBrainz = (song: UnresolvedSong): ReactNode =>
+    harmonyUrl && (
+      <button
+        type="button"
+        onClick={() => handleAddToMusicBrainz(song.position)}
+        disabled={isBusy || song.isUpdatingWait || song.hasNoSpotifyAlbum}
+        title={song.hasNoSpotifyAlbum ? NO_SPOTIFY_ALBUM_TITLE : undefined}
+        className={`shrink-0 ${SMALL_BUTTON_CLASSES}`}
+      >
+        Add to MusicBrainz
+      </button>
+    )
+
+  const renderUndo = (song: UnresolvedSong): ReactNode => (
+    <button
+      type="button"
+      onClick={() => void review.undoWait(song.position)}
+      disabled={isBusy || song.isUpdatingWait}
+      className={`shrink-0 ${SMALL_BUTTON_CLASSES}`}
+    >
+      Undo
+    </button>
+  )
+
   const hasNothingToReview =
     review.phase === "ready" &&
     review.error === null &&
     review.rows.length === 0 &&
     review.notFound.length === 0 &&
+    review.waiting.length === 0 &&
     review.busy.length === 0
 
   return (
@@ -218,6 +286,7 @@ export function LidarrReviewDialog({
                 <ReleaseRow
                   key={row.foreignAlbumId}
                   row={row}
+                  lidarrUrl={lidarrUrl}
                   isDisabled={isBusy}
                   onToggle={() => review.toggleRow(row.foreignAlbumId)}
                   onSwitchMode={(mode) => void review.switchMode(row.foreignAlbumId, mode)}
@@ -235,7 +304,7 @@ export function LidarrReviewDialog({
                   type="button"
                   onClick={() => void review.retryBusy()}
                   disabled={isBusy || review.isSwitching}
-                  className="px-3 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                  className={SMALL_BUTTON_CLASSES}
                 >
                   {review.isRetrying ? "Trying again…" : "Try again"}
                 </button>
@@ -248,7 +317,15 @@ export function LidarrReviewDialog({
               <h3 id="lidarr-not-found-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
                 Not found in Lidarr
               </h3>
-              <UnresolvedList songs={review.notFound} />
+              <UnresolvedList songs={review.notFound} renderAction={renderAddToMusicBrainz} />
+            </section>
+          )}
+          {review.waiting.length > 0 && (
+            <section aria-labelledby="lidarr-waiting-title" className="space-y-2">
+              <h3 id="lidarr-waiting-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Waiting for MusicBrainz
+              </h3>
+              <UnresolvedList songs={review.waiting} renderAction={renderUndo} />
             </section>
           )}
         </div>

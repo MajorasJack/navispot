@@ -70,8 +70,10 @@ describe('/api/sync/playlists/[spotifyPlaylistId]/tracks', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      tracks: tracks.map(({ title, artists, album }, position) => ({
+      tracks: tracks.map(({ trackKey, spotifyTrackId, title, artists, album }, position) => ({
         position,
+        trackKey,
+        spotifyTrackId,
         title,
         artists,
         album,

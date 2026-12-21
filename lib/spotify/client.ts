@@ -83,6 +83,13 @@ export class SpotifyClient {
     return response.json();
   }
 
+  /** Reads one track from Spotify (`GET /tracks/{id}`), with its album. */
+  async getTrack(trackId: string, signal?: AbortSignal): Promise<SpotifyTrack> {
+    await spotifyRateLimiter.acquire();
+    const response = await this.fetch(`/tracks/${encodeURIComponent(trackId)}`, signal);
+    return response.json();
+  }
+
   async getPlaylists(limit: number = 50, offset: number = 0, signal?: AbortSignal, bypassCache: boolean = false): Promise<SpotifyPlaylistsResponse> {
     await spotifyRateLimiter.acquire();
     const params = new URLSearchParams({ limit: limit.toString(), offset: offset.toString() });

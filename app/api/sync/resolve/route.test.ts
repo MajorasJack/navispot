@@ -209,6 +209,21 @@ describe('/api/sync/resolve', () => {
     });
   });
 
+  it('marks a release Lidarr has downloaded and is waiting to import', async () => {
+    const tracks = [buildTrack()];
+    const spotifyPlaylistId = savePlaylist(tracks, ['not-found']);
+    const lidarrAlbumId = Math.floor(Math.random() * 1000) + 1;
+    lookupAlbums.mockResolvedValue([{ ...albumFor(tracks[0]), id: lidarrAlbumId }]);
+    const getQueue = vi.fn().mockResolvedValue([
+      { id: Math.floor(Math.random() * 1000) + 1, albumId: lidarrAlbumId, trackedDownloadState: 'importPending', statusMessage: null, added: null },
+    ]);
+    authorise({ lookupAlbums, getQueue });
+
+    const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+
+    expect((await response.json()).results[0].release).toMatchObject({ inLidarr: true, waitingForImport: true });
+  });
+
   it("resolves a song Lidarr's text search misses through a MusicBrainz recording search", async () => {
     const track = buildTrack();
     const spotifyPlaylistId = savePlaylist([track], ['not-found']);

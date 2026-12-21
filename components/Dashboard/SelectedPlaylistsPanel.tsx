@@ -35,6 +35,11 @@ const isLidarrAuthorised = (serverSync: ServerSyncAvailability | undefined): boo
   serverSync.status?.enabled === true &&
   serverSync.status.checks?.lidarr?.authorised === true
 
+const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: string | null; lidarrUrl: string | null } =>
+  serverSync.status?.enabled === true
+    ? { harmonyUrl: serverSync.status.harmonyUrl ?? null, lidarrUrl: serverSync.status.lidarrUrl ?? null }
+    : { harmonyUrl: null, lidarrUrl: null }
+
 const statusColors = {
   exported: "bg-green-100 text-green-800 border-green-200",
   exporting: "bg-blue-100 text-blue-800 border-blue-200",
@@ -209,6 +214,7 @@ export function SelectedPlaylistsPanel({
           spotifyPlaylistId={reviewedPlaylist.id}
           playlistName={reviewedPlaylist.name}
           accessCode={serverSync.accessCode}
+          {...selfHostedUrls(serverSync)}
           onClose={closeReview}
           onRequested={markReviewedPlaylistRequested}
         />

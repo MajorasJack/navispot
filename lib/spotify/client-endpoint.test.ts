@@ -375,3 +375,35 @@ describe('SpotifyClient playlist error handling (regression for issue #9)', () =
       .rejects.toMatchObject({ status: 400 });
   });
 });
+describe('SpotifyClient.getTrack', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>;
+  let client: SpotifyClient;
+
+  beforeEach(() => {
+    fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    client = new SpotifyClient();
+    client.setToken(validToken);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the track from /tracks/{id}', async () => {
+    const track = { id: 'track-123', name: 'Song', artists: [], album: { id: 'album-9', name: 'Album' }, duration_ms: 1000, external_ids: {} };
+    fetchSpy.mockResolvedValue(jsonResponse(track));
+
+    const fetched = await client.getTrack('track-123');
+
+    expect({ fetched, url: fetchSpy.mock.calls[0][0] }).toEqual({ fetched: track, url: 'https://api.spotify.com/v1/tracks/track-123' });
+  });
+
+  it('encodes the track id in the path', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse({}));
+
+    await client.getTrack('a/b');
+
+    expect(fetchSpy.mock.calls[0][0]).toBe('https://api.spotify.com/v1/tracks/a%2Fb');
+  });
+});

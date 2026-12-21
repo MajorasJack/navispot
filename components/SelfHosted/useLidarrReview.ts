@@ -1,9 +1,11 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { fetchPlaylistTracks, resolveMissing, submitRequests } from "@/lib/self-hosted/lidarr-client"
+import { findHarmonyLink } from "@/lib/self-hosted/harmony-link"
+import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from "@/lib/self-hosted/lidarr-client"
 import { fetchSyncedPlaylists } from "@/lib/self-hosted/sync-client"
-import type { ReleaseMode, RequestItem, ResolvedTrack } from "@/lib/self-hosted/sync/types"
+import type { ListedWait, ReleaseMode, RequestItem, ResolvedTrack } from "@/lib/self-hosted/sync/types"
+import type { SpotifyClient } from "@/lib/spotify/client"
 
 /** How many positions to resolve per request: small enough that progress moves every few songs. */
 export const RESOLVE_BATCH_SIZE = 5
@@ -15,16 +17,28 @@ export const REQUEST_BATCH_SIZE = 200
 export const countOf = (count: number, singular: string, plural: string = `${singular}s`): string =>
   `${count} ${count === 1 ? singular : plural}`
 
+/** Shown when the browser refused to open the Harmony tab. */
+export const HARMONY_TAB_BLOCKED = "Your browser blocked the Harmony tab: allow pop-ups for this site and try again"
+
 export type ReviewPhase = "loading" | "resolving" | "ready"
+
+/** The parts of a newly opened browser tab the review uses to send it to Harmony. */
+export type HarmonyTab = Pick<Window, "close" | "opener"> & { location: Pick<Location, "href"> }
 
 export interface ReviewSong {
   position: number
+  trackKey: string
+  spotifyTrackId: string | null
   title: string
   artists: string[]
 }
 
 export interface UnresolvedSong extends ReviewSong {
   error: string | null
+  /** True when the song has no Spotify track id, or Spotify has no album for it, so Harmony has nothing to import. */
+  hasNoSpotifyAlbum: boolean
+  /** True while the song's MusicBrainz wait is being started or cancelled. */
+  isUpdatingWait: boolean
 }
 
 export interface ReviewRow {
@@ -35,6 +49,7 @@ export interface ReviewRow {
   year: number | null
   inLidarr: boolean
   complete: boolean
+  waitingForImport: boolean
   blockedReason: string | null
   mode: ReleaseMode
   songs: ReviewSong[]
@@ -47,6 +62,7 @@ export interface LidarrReview {
   progress: { done: number; total: number }
   rows: ReviewRow[]
   notFound: UnresolvedSong[]
+  waiting: UnresolvedSong[]
   busy: UnresolvedSong[]
   error: string | null
   isSubmitting: boolean
@@ -57,11 +73,15 @@ export interface LidarrReview {
   switchMode: (foreignAlbumId: string, mode: ReleaseMode) => Promise<void>
   retryBusy: () => Promise<void>
   submit: () => Promise<number[] | null>
+  addToMusicBrainz: (position: number, tab: HarmonyTab | null) => Promise<void>
+  undoWait: (position: number) => Promise<void>
 }
 
 export interface LidarrReviewOptions {
   spotifyPlaylistId: string
   accessCode: string
+  spotify: Pick<SpotifyClient, "getTrack">
+  harmonyUrl: string | null
 }
 
 const chunk = <T>(items: readonly T[], size: number): T[][] =>
@@ -82,6 +102,18 @@ const modeOf = (modes: ReadonlyMap<number, ReleaseMode>, position: number): Rele
 
 const isTemporaryFailure = (result: ResolvedTrack): boolean => result.release === null && result.errorKind === "temporary"
 
+const withItem = <Item>(items: ReadonlySet<Item>, item: Item): Set<Item> => new Set(items).add(item)
+
+const withoutItem = <Item>(items: ReadonlySet<Item>, item: Item): Set<Item> => {
+  const remaining = new Set(items)
+  remaining.delete(item)
+  return remaining
+}
+
+/** Loads the songs already waiting for MusicBrainz; a failure gives none, so the review still opens. */
+const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Promise<Set<string>> =>
+  new Set((await fetchWaits(accessCode, signal).catch((): ListedWait[] => [])).map((wait) => wait.trackKey))
+
 /**
  * Drives the review of a synced playlist's missing songs before any of them is requested from Lidarr.
  *
@@ -91,14 +123,20 @@ const isTemporaryFailure = (result: ResolvedTrack): boolean => result.release ==
  * one row per release (`foreignAlbumId`), ticked unless the release is already downloaded or blocked (its
  * `blockedReason` says why it cannot be requested, and it cannot be ticked). Songs whose lookup failed
  * temporarily, as MusicBrainz or Lidarr was busy, are listed in `busy`, and `retryBusy` resolves just those
- * again in their current mode and merges the results; other songs with no release are listed in `notFound`.
+ * again in their current mode and merges the results; other songs with no release are listed in `notFound`, or
+ * in `waiting` when the server is already waiting for MusicBrainz to know them. A release Lidarr has downloaded
+ * and is waiting to import is `waitingForImport`, and, like a blocked one, cannot be ticked.
+ * `addToMusicBrainz` sends the already opened `tab` to the Harmony page for the song's Spotify album and starts
+ * waiting for the song in its current mode, which moves it to `waiting`; when Spotify has no album for it, the
+ * tab is closed and the song is marked `hasNoSpotifyAlbum`. `undoWait` cancels a song's wait and puts it back in
+ * `notFound`.
  * A song the server reports as no longer missing drops out of the review.
  * `switchMode` re-resolves one row's songs in the other mode and regroups
  * them; a song the new mode finds no release for keeps its current release and the reason is shown in `error`.
  * `submit` sends the ticked rows' songs and resolves with the request ids, or null on failure with the
  * server's message in `error`. Unmounting aborts every request in flight.
  */
-export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewOptions): LidarrReview => {
+export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmonyUrl }: LidarrReviewOptions): LidarrReview => {
   const [phase, setPhase] = useState<ReviewPhase>("loading")
   const [progress, setProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 })
   const [songs, setSongs] = useState<ReadonlyMap<number, ReviewSong>>(new Map())
@@ -109,6 +147,9 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [isRetrying, setIsRetrying] = useState<boolean>(false)
+  const [waitingTrackKeys, setWaitingTrackKeys] = useState<ReadonlySet<string>>(new Set())
+  const [albumlessPositions, setAlbumlessPositions] = useState<ReadonlySet<number>>(new Set())
+  const [updatingWaitPositions, setUpdatingWaitPositions] = useState<ReadonlySet<number>>(new Set())
   const controllerRef = useRef<AbortController>(new AbortController())
 
   useEffect(() => {
@@ -117,10 +158,20 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
 
     const load = async (): Promise<void> => {
       try {
-        const missingTracks = (await fetchPlaylistTracks(spotifyPlaylistId, accessCode, controller.signal)).filter(
-          (track) => track.state === "not-found" && track.lastMatchedAt !== null,
+        const [tracks, trackKeys] = await Promise.all([
+          fetchPlaylistTracks(spotifyPlaylistId, accessCode, controller.signal),
+          loadWaitingTrackKeys(accessCode, controller.signal),
+        ])
+        const missingTracks = tracks.filter((track) => track.state === "not-found" && track.lastMatchedAt !== null)
+        setWaitingTrackKeys(trackKeys)
+        setSongs(
+          new Map(
+            missingTracks.map(({ position, trackKey, spotifyTrackId, title, artists }) => [
+              position,
+              { position, trackKey, spotifyTrackId, title, artists },
+            ]),
+          ),
         )
-        setSongs(new Map(missingTracks.map(({ position, title, artists }) => [position, { position, title, artists }])))
         setProgress({ done: 0, total: missingTracks.length })
         setPhase("resolving")
 
@@ -141,7 +192,8 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
   }, [spotifyPlaylistId, accessCode])
 
   const songFor = useCallback(
-    (position: number): ReviewSong => songs.get(position) ?? { position, title: `Song ${position + 1}`, artists: [] },
+    (position: number): ReviewSong =>
+      songs.get(position) ?? { position, trackKey: "", spotifyTrackId: null, title: `Song ${position + 1}`, artists: [] },
     [songs],
   )
 
@@ -154,7 +206,8 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
         existing.songs.push(songFor(result.position))
         continue
       }
-      const { foreignAlbumId, albumTitle, artistName, releaseType, year, inLidarr, complete, blockedReason } = result.release
+      const { foreignAlbumId, albumTitle, artistName, releaseType, year, inLidarr, complete, waitingForImport, blockedReason } =
+        result.release
       grouped.set(foreignAlbumId, {
         foreignAlbumId,
         albumTitle,
@@ -163,10 +216,11 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
         year,
         inLidarr,
         complete,
+        waitingForImport,
         blockedReason: blockedReason ?? null,
         mode: modeOf(modes, result.position),
         songs: [songFor(result.position)],
-        isTicked: blockedReason === undefined && (tickOverrides.get(foreignAlbumId) ?? !complete),
+        isTicked: blockedReason === undefined && !waitingForImport && (tickOverrides.get(foreignAlbumId) ?? !complete),
         isSwitching: switchingAlbumIds.has(foreignAlbumId),
       })
     }
@@ -178,13 +232,31 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
       [...results.values()]
         .filter((result) => result.release === null && isWanted(result))
         .sort((left, right) => left.position - right.position)
-        .map((result) => ({ ...songFor(result.position), error: result.error })),
-    [results, songFor],
+        .map((result): UnresolvedSong => {
+          const song = songFor(result.position)
+          return {
+            ...song,
+            error: result.error,
+            hasNoSpotifyAlbum: song.spotifyTrackId === null || albumlessPositions.has(result.position),
+            isUpdatingWait: updatingWaitPositions.has(result.position),
+          }
+        }),
+    [results, songFor, albumlessPositions, updatingWaitPositions],
+  )
+
+  const isWaiting = useCallback(
+    (result: ResolvedTrack): boolean => waitingTrackKeys.has(songFor(result.position).trackKey),
+    [waitingTrackKeys, songFor],
   )
 
   const notFound = useMemo(
-    (): UnresolvedSong[] => unresolvedSongs((result) => !isTemporaryFailure(result)),
-    [unresolvedSongs],
+    (): UnresolvedSong[] => unresolvedSongs((result) => !isTemporaryFailure(result) && !isWaiting(result)),
+    [unresolvedSongs, isWaiting],
+  )
+
+  const waiting = useMemo(
+    (): UnresolvedSong[] => unresolvedSongs((result) => !isTemporaryFailure(result) && isWaiting(result)),
+    [unresolvedSongs, isWaiting],
   )
 
   const busy = useMemo((): UnresolvedSong[] => unresolvedSongs(isTemporaryFailure), [unresolvedSongs])
@@ -192,7 +264,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
   const toggleRow = useCallback(
     (foreignAlbumId: string): void => {
       const row = rows.find((candidate) => candidate.foreignAlbumId === foreignAlbumId)
-      if (row && row.blockedReason === null) setTickOverrides((current) => new Map(current).set(foreignAlbumId, !row.isTicked))
+      if (row && row.blockedReason === null && !row.waitingForImport) setTickOverrides((current) => new Map(current).set(foreignAlbumId, !row.isTicked))
     },
     [rows],
   )
@@ -288,11 +360,69 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
     }
   }, [rows, modes, spotifyPlaylistId, accessCode])
 
+  const addToMusicBrainz = useCallback(
+    async (position: number, tab: HarmonyTab | null): Promise<void> => {
+      const { spotifyTrackId } = songFor(position)
+      if (spotifyTrackId === null || harmonyUrl === null) {
+        tab?.close()
+        return
+      }
+      if (tab === null) {
+        setError(HARMONY_TAB_BLOCKED)
+        return
+      }
+      const { signal } = controllerRef.current
+      setError(null)
+      setUpdatingWaitPositions((current) => withItem(current, position))
+
+      try {
+        const link = await findHarmonyLink(spotify, harmonyUrl, spotifyTrackId, signal).catch((lookupError: unknown) => {
+          tab.close()
+          throw lookupError
+        })
+        if (link === null) {
+          tab.close()
+          setAlbumlessPositions((current) => withItem(current, position))
+          return
+        }
+        tab.opener = null
+        tab.location.href = link
+        const wait = await startWait({ spotifyPlaylistId, position, mode: modeOf(modes, position) }, accessCode, signal)
+        setWaitingTrackKeys((current) => withItem(current, wait.trackKey))
+      } catch (addError) {
+        if (!signal.aborted) setError(describeError(addError))
+      } finally {
+        if (!signal.aborted) setUpdatingWaitPositions((current) => withoutItem(current, position))
+      }
+    },
+    [songFor, harmonyUrl, spotify, spotifyPlaylistId, modes, accessCode],
+  )
+
+  const undoWait = useCallback(
+    async (position: number): Promise<void> => {
+      const { trackKey } = songFor(position)
+      const { signal } = controllerRef.current
+      setError(null)
+      setUpdatingWaitPositions((current) => withItem(current, position))
+
+      try {
+        await cancelWait(trackKey, accessCode)
+        if (!signal.aborted) setWaitingTrackKeys((current) => withoutItem(current, trackKey))
+      } catch (undoError) {
+        if (!signal.aborted) setError(describeError(undoError))
+      } finally {
+        if (!signal.aborted) setUpdatingWaitPositions((current) => withoutItem(current, position))
+      }
+    },
+    [songFor, accessCode],
+  )
+
   return {
     phase,
     progress,
     rows,
     notFound,
+    waiting,
     busy,
     error,
     isSubmitting,
@@ -303,6 +433,8 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
     switchMode,
     retryBusy,
     submit,
+    addToMusicBrainz,
+    undoWait,
   }
 }
 
