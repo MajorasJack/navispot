@@ -15,6 +15,7 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
   foundBy: null,
   fellBackToAlbum: false,
   error,
+  errorKind: 'permanent',
 });
 
 /**
@@ -23,7 +24,8 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * Only songs that were matched at least once and are `not-found` or `unavailable` are resolved; other
  * positions come back with an error saying the song is not missing or not in the playlist. Answers 200 with `{ results }` in the order
  * the positions were given, 400 for an invalid body or more than 20 positions, 404 when the playlist is not
- * synced, and 409 when Lidarr is not configured. A Lidarr failure is a per-song error, redacted. The store
+ * synced, and 409 when Lidarr is not configured. A Lidarr failure is a per-song error, redacted, whose
+ * `errorKind` says whether it is `temporary` (a busy or unreachable service) or `permanent`. The store
  * and resolver modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {

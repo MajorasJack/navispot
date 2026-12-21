@@ -80,7 +80,7 @@ const mapWithConcurrency = async <Item, Result>(
 }
 
 const toResolvedTrack = (
-  { key, release, foundBy, fellBackToAlbum, error }: ResolveResult,
+  { key, release, foundBy, fellBackToAlbum, error, errorKind }: ResolveResult,
   lookup: RememberingLookup,
 ): ResolvedTrack => {
   const album = release ? lookup.albumFor(release.foreignAlbumId) : undefined
@@ -100,6 +100,7 @@ const toResolvedTrack = (
     foundBy,
     fellBackToAlbum,
     error: error ?? null,
+    ...(error === undefined ? {} : { errorKind: errorKind ?? 'permanent' }),
   }
 }
 

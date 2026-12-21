@@ -161,7 +161,14 @@ describe('resolveTracks', () => {
     )
 
     expect(results).toEqual([
-      { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not be reached' },
+      {
+        position: 0,
+        release: null,
+        foundBy: null,
+        fellBackToAlbum: false,
+        error: 'Lidarr could not be reached',
+        errorKind: 'temporary',
+      },
       expect.objectContaining({ position: 1, foundBy: 'text', error: null }),
     ])
   })

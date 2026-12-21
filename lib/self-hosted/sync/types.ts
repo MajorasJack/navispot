@@ -89,4 +89,6 @@ export interface ResolvedTrack {
   foundBy: 'isrc' | 'text' | null;
   fellBackToAlbum: boolean;
   error: string | null;
+  /** Set with `error`: `temporary` when a busy or unreachable service is worth trying again soon. */
+  errorKind?: 'temporary' | 'permanent';
 }

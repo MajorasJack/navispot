@@ -25,12 +25,16 @@ export interface ResolvedRelease {
   artistMetadataProfileId?: number
 }
 
+/** Whether a failed lookup is worth trying again soon (a busy or unreachable service) or not. */
+export type ResolveErrorKind = 'temporary' | 'permanent'
+
 export interface ResolveResult {
   key: string
   release: ResolvedRelease | null
   foundBy: 'isrc' | 'text' | null
   fellBackToAlbum: boolean
   error?: string
+  errorKind?: ResolveErrorKind
 }
 
 export interface LidarrArtist {

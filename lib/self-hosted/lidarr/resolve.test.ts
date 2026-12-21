@@ -230,22 +230,22 @@ describe('resolveSong', () => {
   })
 
   it('reports an error when every term fails', async () => {
-    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('bad-response', 'status 500', 500))
+    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('bad-response', 'Lidarr returned an unexpected response'))
 
     const result = await resolveSong(buildSong({ isrc: undefined }), { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
 
-    expect(result.error).toBe('Lidarr returned an unexpected response')
+    expect(result).toMatchObject({ error: 'Lidarr returned an unexpected response', errorKind: 'permanent' })
   })
 
-  it("reports that Lidarr's metadata search failed when every term answers 503", async () => {
-    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('bad-response', 'status 503', 503))
+  it.each([500, 502, 503, 504])("reports Lidarr's metadata server as busy when every term answers %i", async (status) => {
+    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('bad-response', `status ${status}`, status))
 
     const result = await resolveSong(
       buildSong({ isrc: undefined, mode: 'single', artist: 'Knife Party', title: 'Centipede', album: '' }),
       { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() },
     )
 
-    expect(result.error).toBe("Lidarr's metadata search failed for this song")
+    expect(result).toMatchObject({ error: "Lidarr's metadata server is busy — try again", errorKind: 'temporary' })
   })
 
   it('stops searching when Lidarr rejects the API key', async () => {
@@ -285,8 +285,7 @@ describe('resolveSong', () => {
       lookupIsrc: vi.fn(),
     })
 
-    expect(result.release).toBeNull()
-    expect(result.error).toContain('API key')
+    expect(result).toMatchObject({ release: null, error: expect.stringContaining('API key'), errorKind: 'permanent' })
   })
 
   it('reports Lidarr as unreachable', async () => {
@@ -297,11 +296,11 @@ describe('resolveSong', () => {
       lookupIsrc: vi.fn(),
     })
 
-    expect(result.error).toBe('Lidarr could not be reached')
+    expect(result).toMatchObject({ error: 'Lidarr could not be reached', errorKind: 'temporary' })
   })
 
   it('reports a generic error for other Lidarr failures', async () => {
-    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('bad-response', 'status 500', 500))
+    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('not-found', 'status 404', 404))
 
     const result = await resolveSong(buildSong({ isrc: undefined }), {
       lidarr: buildLidarr(lookupAlbums),
@@ -378,8 +377,67 @@ describe('resolveSong MusicBrainz fallback', () => {
       release: null,
       foundBy: null,
       fellBackToAlbum: false,
-      error: 'MusicBrainz could not be searched for this song',
+      error: 'MusicBrainz is busy — try again',
+      errorKind: 'temporary',
     })
+  })
+})
+
+describe('resolveSong after a failed ISRC lookup', () => {
+  const isrcSong = buildSong({ isrc: 'USYBL1300902', artist: 'Datsik', album: 'Let It Burn', title: 'Scum' })
+  const failedIsrc = vi.fn().mockRejectedValue(new Error('MusicBrainz is unavailable'))
+
+  it('reports MusicBrainz as busy when the later stages find nothing', async () => {
+    const result = await resolveSong(isrcSong, {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
+      lookupIsrc: failedIsrc,
+      searchRecordings: vi.fn().mockResolvedValue([]),
+    })
+
+    expect(result).toEqual({
+      key: 'song-1',
+      release: null,
+      foundBy: null,
+      fellBackToAlbum: false,
+      error: 'MusicBrainz is busy — try again',
+      errorKind: 'temporary',
+    })
+  })
+
+  it('still tries the text and recording searches', async () => {
+    const lookupAlbums = vi.fn().mockResolvedValue([])
+    const searchRecordings = vi.fn().mockResolvedValue([])
+
+    await resolveSong(isrcSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: failedIsrc, searchRecordings })
+
+    expect({ textSearched: lookupAlbums.mock.calls.length > 0, recordingSearched: searchRecordings.mock.calls.length }).toEqual({
+      textSearched: true,
+      recordingSearched: 1,
+    })
+  })
+
+  it("reports Lidarr's metadata server as busy when confirming the ISRC's release group failed", async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => {
+      if (term.startsWith('lidarr:')) throw new LidarrError('bad-response', 'status 503', 503)
+      return []
+    })
+
+    const result = await resolveSong(isrcSong, {
+      lidarr: buildLidarr(lookupAlbums),
+      lookupIsrc: vi.fn().mockResolvedValue([buildGroup({ title: 'Let It Burn' })]),
+    })
+
+    expect(result).toMatchObject({ error: "Lidarr's metadata server is busy — try again", errorKind: 'temporary' })
+  })
+
+  it('reports a plain not-found for a song without an ISRC failure', async () => {
+    const result = await resolveSong(isrcSong, {
+      lidarr: buildLidarr(vi.fn().mockResolvedValue([])),
+      lookupIsrc: vi.fn().mockResolvedValue([]),
+      searchRecordings: vi.fn().mockResolvedValue([]),
+    })
+
+    expect(result).toEqual({ key: 'song-1', release: null, foundBy: null, fellBackToAlbum: false })
   })
 })
 

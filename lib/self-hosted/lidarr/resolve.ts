@@ -6,6 +6,7 @@ import {
   type LidarrAlbum,
   type LidarrAlbumLookup,
   type ReleaseType,
+  type ResolveErrorKind,
   type ResolvedRelease,
   type ResolveResult,
   type SongToResolve,
@@ -26,9 +27,19 @@ interface Found {
   fellBackToAlbum: boolean
 }
 
+interface Failure {
+  error: string
+  errorKind: ResolveErrorKind
+}
+
+interface IsrcOutcome {
+  found: Found | null
+  failure?: unknown
+}
+
 const UNEXPECTED_RESPONSE_MESSAGE = 'Lidarr returned an unexpected response'
-const METADATA_SEARCH_FAILED_MESSAGE = "Lidarr's metadata search failed for this song"
-const MUSICBRAINZ_SEARCH_FAILED_MESSAGE = 'MusicBrainz could not be searched for this song'
+const METADATA_SERVER_BUSY_MESSAGE = "Lidarr's metadata server is busy — try again"
+const MUSICBRAINZ_BUSY_MESSAGE = 'MusicBrainz is busy — try again'
 
 class MusicBrainzSearchError extends Error {}
 
@@ -66,15 +77,21 @@ const toResolvedRelease = ({ album }: Found): ResolvedRelease => {
   }
 }
 
-const errorMessageFor = (error: unknown): string => {
-  if (error instanceof MusicBrainzSearchError) return MUSICBRAINZ_SEARCH_FAILED_MESSAGE
+const temporary = (error: string): Failure => ({ error, errorKind: 'temporary' })
+
+const permanent = (error: string): Failure => ({ error, errorKind: 'permanent' })
+
+const failureFor = (error: unknown): Failure => {
+  if (error instanceof MusicBrainzSearchError) return temporary(MUSICBRAINZ_BUSY_MESSAGE)
   if (error instanceof LidarrError) {
-    if (error.kind === 'unauthorised') return "Lidarr rejected NaviSpot's API key"
-    if (error.kind === 'unreachable') return 'Lidarr could not be reached'
-    if (error.kind === 'bad-response' && error.status === 503) return METADATA_SEARCH_FAILED_MESSAGE
+    if (error.kind === 'unauthorised') return permanent("Lidarr rejected NaviSpot's API key")
+    if (error.kind === 'unreachable') return temporary('Lidarr could not be reached')
+    if (error.kind === 'bad-response' && error.status !== undefined && error.status >= 500) {
+      return temporary(METADATA_SERVER_BUSY_MESSAGE)
+    }
   }
 
-  return UNEXPECTED_RESPONSE_MESSAGE
+  return permanent(UNEXPECTED_RESPONSE_MESSAGE)
 }
 
 const findByReleaseGroup = async (
@@ -92,16 +109,20 @@ const findByReleaseGroup = async (
   return album ? { album, fellBackToAlbum: selection.fellBackToAlbum } : null
 }
 
-const findByIsrc = async (
-  song: SongToResolve,
-  { lidarr, lookupIsrc }: ResolverDependencies,
-): Promise<Found | null> => {
-  if (!song.isrc) return null
+/**
+ * Looks the song up by its ISRC. A failure does not stop the later stages, so it is returned for
+ * reporting when they find nothing either.
+ */
+const findByIsrc = async (song: SongToResolve, { lidarr, lookupIsrc }: ResolverDependencies): Promise<IsrcOutcome> => {
+  if (!song.isrc) return { found: null }
+
+  const groups = await lookupIsrc(song.isrc).catch((): null => null)
+  if (groups === null) return { found: null, failure: new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE) }
 
   try {
-    return await findByReleaseGroup(await lookupIsrc(song.isrc), song, lidarr)
-  } catch {
-    return null
+    return { found: await findByReleaseGroup(groups, song, lidarr) }
+  } catch (failure) {
+    return { found: null, failure }
   }
 }
 
@@ -117,7 +138,7 @@ const findByRecording = async (
   if (!searchRecordings || song.artist.trim() === '' || song.title.trim() === '') return null
 
   const groups = await searchRecordings(song.artist, song.title).catch((): never => {
-    throw new MusicBrainzSearchError(MUSICBRAINZ_SEARCH_FAILED_MESSAGE)
+    throw new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE)
   })
 
   return findByReleaseGroup(groups, song, lidarr)
@@ -201,32 +222,33 @@ export const prefetchIsrcLookup = (
  * Resolves a song to a Lidarr release, trying its ISRC through MusicBrainz first, then Lidarr's
  * text search, and last a MusicBrainz recording search by artist and title when one is given.
  * A match from either text stage is reported as found by `text`. Failures are returned as
- * `error` on the result rather than thrown.
+ * `error` on the result rather than thrown, with an `errorKind` telling a busy or unreachable
+ * service (`temporary`) from one that will not change on a retry (`permanent`). A failed ISRC
+ * lookup does not stop the later stages, but when they find nothing it is reported in place of a
+ * plain not-found.
  */
 export const resolveSong = async (
   song: SongToResolve,
   dependencies: ResolverDependencies,
 ): Promise<ResolveResult> => {
+  const unresolved = { key: song.key, release: null, foundBy: null, fellBackToAlbum: false }
+
   try {
-    const isrcMatch = await findByIsrc(song, dependencies)
+    const { found: isrcMatch, failure: isrcFailure } = await findByIsrc(song, dependencies)
     const found =
       isrcMatch ?? (await findByText(song, dependencies)) ?? (await findByRecording(song, dependencies))
 
-    return found
-      ? {
-          key: song.key,
-          release: toResolvedRelease(found),
-          foundBy: isrcMatch ? 'isrc' : 'text',
-          fellBackToAlbum: found.fellBackToAlbum,
-        }
-      : { key: song.key, release: null, foundBy: null, fellBackToAlbum: false }
-  } catch (error) {
-    return {
-      key: song.key,
-      release: null,
-      foundBy: null,
-      fellBackToAlbum: false,
-      error: errorMessageFor(error),
+    if (found) {
+      return {
+        key: song.key,
+        release: toResolvedRelease(found),
+        foundBy: isrcMatch ? 'isrc' : 'text',
+        fellBackToAlbum: found.fellBackToAlbum,
+      }
     }
+
+    return isrcFailure === undefined ? unresolved : { ...unresolved, ...failureFor(isrcFailure) }
+  } catch (error) {
+    return { ...unresolved, ...failureFor(error) }
   }
 }

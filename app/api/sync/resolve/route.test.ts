@@ -158,8 +158,8 @@ describe('/api/sync/resolve', () => {
     expect(await response.json()).toEqual({
       results: [
         expect.objectContaining({ position: 2, release: expect.objectContaining({ foreignAlbumId: unavailableAlbum.foreignAlbumId }), error: null }),
-        { position: 1, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing' },
-        { position: 9, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not in this playlist' },
+        { position: 1, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'permanent' },
+        { position: 9, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not in this playlist', errorKind: 'permanent' },
         expect.objectContaining({ position: 0, release: expect.objectContaining({ foreignAlbumId: notFoundAlbum.foreignAlbumId }), error: null }),
       ],
     });
@@ -176,7 +176,7 @@ describe('/api/sync/resolve', () => {
     const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }));
 
     expect(await response.json()).toEqual({
-      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing' }],
+      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'permanent' }],
     });
     expect(lookupAlbums).not.toHaveBeenCalled();
   });
@@ -203,7 +203,9 @@ describe('/api/sync/resolve', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not be reached' }],
+      results: [
+        { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not be reached', errorKind: 'temporary' },
+      ],
     });
   });
 
