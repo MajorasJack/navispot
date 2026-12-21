@@ -42,6 +42,8 @@ const MAXIMUM_PAGES = 5
 const ISRCS_PER_REQUEST = 25
 const ISRC_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const ISRC_CACHE_MAX_ENTRIES = 2_000
+const RECORDING_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const RECORDING_CACHE_MAX_ENTRIES = 2_000
 const UNAVAILABLE_MESSAGE = 'MusicBrainz is unavailable'
 const RECORDING_SEARCH_LIMIT = 10
 const LUCENE_SPECIAL_CHARACTERS = /[+\-&|!(){}[\]^"~*?:\\/]/g
@@ -92,6 +94,11 @@ const enqueueRequest = createRateQueue(RATE_INTERVAL_MS)
 const releaseGroupsByIsrcCache = createTtlCache<string, MbReleaseGroup[]>({
   ttlMs: ISRC_CACHE_TTL_MS,
   maxEntries: ISRC_CACHE_MAX_ENTRIES,
+})
+
+const releaseGroupsByRecordingCache = createTtlCache<string, MbReleaseGroup[]>({
+  ttlMs: RECORDING_CACHE_TTL_MS,
+  maxEntries: RECORDING_CACHE_MAX_ENTRIES,
 })
 
 const buildSearchUrl = (isrcs: string[], offset: number): string =>
@@ -290,6 +297,7 @@ const isRecordingOf = (recording: MbRecording, artist: string, title: string): b
  * recordings that are by that artist and carry that title, comparing both after normalising.
  * The request shares the one-per-second rate queue and retries a 503 as `requestWithRetry` does. A failure
  * rejects; a 404 gives an empty list, as does an empty artist or cleaned title, without a request.
+ * Answers, empty ones included, are cached for 24 hours by artist and title; failures are not cached.
  */
 export const searchReleaseGroupsByRecording = async (
   artist: string,
@@ -298,6 +306,10 @@ export const searchReleaseGroupsByRecording = async (
 ): Promise<MbReleaseGroup[]> => {
   if (artist.trim() === '' || cleanSearchTitle(title) === '') return []
 
+  const cacheKey = JSON.stringify([artist.trim(), title])
+  const cached = releaseGroupsByRecordingCache.get(cacheKey)
+  if (cached) return cached
+
   const { recordings = [] } = await readSearch(buildRecordingSearchUrl(artist, title), signal)
   const groups = new Map<string, MbReleaseGroup>()
 
@@ -305,5 +317,8 @@ export const searchReleaseGroupsByRecording = async (
     .filter((recording) => isRecordingOf(recording, artist, title))
     .forEach((recording) => mergeReleaseGroups(groups, recording))
 
-  return [...groups.values()]
+  const found = [...groups.values()]
+  releaseGroupsByRecordingCache.set(cacheKey, found)
+
+  return found
 }

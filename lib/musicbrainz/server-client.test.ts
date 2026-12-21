@@ -705,5 +705,70 @@ describe('musicbrainz server client', () => {
         'MusicBrainz responded with status 500',
       )
     })
+
+    describe('caching', () => {
+      const randomName = (prefix: string): string => `${prefix} ${Math.random().toString(36).slice(2)}`
+
+      it('answers a repeated search from the cache', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        fetchMock.mockResolvedValue(
+          jsonResponse({
+            recordings: [recording(title, artistCredit(artist), [release({ id: 'group-cached', title, 'primary-type': 'Single' })])],
+          }),
+        )
+
+        await client.searchReleaseGroupsByRecording(artist, title)
+        const groups = await client.searchReleaseGroupsByRecording(artist, title)
+
+        expect({ ids: groups.map(({ id }) => id), calls: fetchMock.mock.calls.length }).toEqual({ ids: ['group-cached'], calls: 1 })
+      })
+
+      it('caches a search that found nothing', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        fetchMock.mockImplementation(async () => jsonResponse({ recordings: [] }))
+
+        await client.searchReleaseGroupsByRecording(artist, title)
+        await client.searchReleaseGroupsByRecording(artist, title)
+
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+      })
+
+      it('searches again once the cached result is a day old', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        fetchMock.mockImplementation(async () => jsonResponse({ recordings: [] }))
+
+        await client.searchReleaseGroupsByRecording(artist, title)
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+        await client.searchReleaseGroupsByRecording(artist, title)
+
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      })
+
+      it('does not cache a failed search', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 500 })).mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+        await expect(client.searchReleaseGroupsByRecording(artist, title)).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(1000)
+        await client.searchReleaseGroupsByRecording(artist, title)
+
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      })
+
+      it('keeps searches for different titles apart', async () => {
+        const artist = randomName('Artist')
+        fetchMock.mockImplementation(async () => jsonResponse({ recordings: [] }))
+
+        await client.searchReleaseGroupsByRecording(artist, randomName('Song'))
+        await vi.advanceTimersByTimeAsync(1000)
+        await client.searchReleaseGroupsByRecording(artist, randomName('Song'))
+
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      })
+    })
   })
 })
