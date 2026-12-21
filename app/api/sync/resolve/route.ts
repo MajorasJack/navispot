@@ -2,6 +2,7 @@ import { parseResolveBody } from '@/lib/self-hosted/lidarr/request-validation';
 import { redactSecrets, selfHostedSecrets } from '@/lib/self-hosted/redact';
 import { readJsonBody } from '@/lib/self-hosted/request-body';
 import { authoriseSelfHostedRequest } from '@/lib/self-hosted/route-auth';
+import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store';
 import type { ResolvedTrack, TrackState } from '@/lib/self-hosted/sync/types';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,8 @@ const MISSING_STATES: readonly TrackState[] = ['not-found', 'unavailable'];
 const CLIENT_CLOSED_REQUEST = 499;
 
 const REVIEW_RETRY_BUDGET_MS = 10_000;
+
+const isMissing = (track: StoredTrack): boolean => track.lastMatchedAt !== null && MISSING_STATES.includes(track.state);
 
 const unresolved = (position: number, error: string): ResolvedTrack => ({
   position,
@@ -34,7 +37,10 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * is waiting to import, or failed to import, is `waitingForImport` and cannot be requested. The request's signal
  * reaches every Lidarr and MusicBrainz call, so a caller that goes away stops the work; it is answered 499. A busy
  * MusicBrainz is retried for ten seconds, not the usual thirty, before a song comes back busy. Lidarr's artist list,
- * read for the name-clash check, is shared between resolves for two minutes so a review reads it once. The store
+ * read for the name-clash check, is shared between resolves for two minutes so a review reads it once. Once the
+ * batch is resolved, the ISRCs of the playlist's other missing songs are looked up in the background, 25 per
+ * MusicBrainz request, so later batches find them cached; the answer does not wait for this, a failure there is
+ * ignored, and it stops if the caller goes away before the answer is sent. The store
  * and resolver modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {
@@ -51,7 +57,7 @@ export const POST = async (request: Request): Promise<Response> => {
   if (!parsedRequest.ok) return Response.json({ error: parsedRequest.error }, { status: 400 });
 
   const { spotifyPlaylistId, positions, mode } = parsedRequest;
-  const [{ loadPlaylistForReconcile }, { resolveTracks }, { withSharedArtistList }] = await Promise.all([
+  const [{ loadPlaylistForReconcile }, { resolveTracks, warmIsrcCache }, { withSharedArtistList }] = await Promise.all([
     import('@/lib/self-hosted/sync/playlist-store'),
     import('@/lib/self-hosted/lidarr/resolve-tracks'),
     import('@/lib/self-hosted/lidarr/artist-list-cache'),
@@ -63,7 +69,7 @@ export const POST = async (request: Request): Promise<Response> => {
   const tracksByPosition = new Map(playlist.tracks.map((track) => [track.position, track]));
   const missingTracks = positions.flatMap((position) => {
     const track = tracksByPosition.get(position);
-    return track && track.lastMatchedAt !== null && MISSING_STATES.includes(track.state) ? [track] : [];
+    return track && isMissing(track) ? [track] : [];
   });
   let resolvedTracks: ResolvedTrack[];
   try {
@@ -77,6 +83,13 @@ export const POST = async (request: Request): Promise<Response> => {
     if (request.signal.aborted) return new Response(null, { status: CLIENT_CLOSED_REQUEST });
     throw error;
   }
+  const requestedPositions = new Set(positions);
+  warmIsrcCache(
+    playlist.tracks.filter((track) => isMissing(track) && !requestedPositions.has(track.position)),
+    request.signal,
+    REVIEW_RETRY_BUDGET_MS
+  ).catch((): void => undefined);
+
   const resolvedByPosition = new Map(resolvedTracks.map((result) => [result.position, result]));
   const secrets = selfHostedSecrets(selfHostedRuntime.config);
 

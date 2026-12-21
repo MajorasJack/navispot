@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as musicBrainzClient from '@/lib/musicbrainz/server-client'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
-import { resolveTracks } from './resolve-tracks'
+import { resolveTracks, warmIsrcCache } from './resolve-tracks'
 import type { LidarrQueueItem } from './client'
 import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
@@ -472,5 +473,22 @@ describe('resolveTracks', () => {
 
       expect(listArtists).toHaveBeenCalledWith(signal)
     })
+  })
+})
+
+describe('warmIsrcCache', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('warms the ISRCs of the tracks that have one, with the signal and retry budget', async () => {
+    const warmSpy = vi.spyOn(musicBrainzClient, 'warmReleaseGroupsByIsrcs').mockResolvedValue(undefined)
+    const isrcs = [randomIsrc(), randomIsrc()]
+    const signal = new AbortController().signal
+    const retryBudgetMs = Math.floor(Math.random() * 20_000) + 1000
+
+    await warmIsrcCache([buildTrack(0, { isrc: isrcs[0] }), buildTrack(1), buildTrack(2, { isrc: isrcs[1] })], signal, retryBudgetMs)
+
+    expect(warmSpy).toHaveBeenCalledWith(isrcs, signal, { retryBudgetMs })
   })
 })

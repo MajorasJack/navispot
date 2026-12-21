@@ -3,6 +3,7 @@ import {
   lookupReleaseGroupsByIsrcs,
   MUSICBRAINZ_RETRY_BUDGET_MS,
   searchReleaseGroupsByRecording,
+  warmReleaseGroupsByIsrcs,
 } from '@/lib/musicbrainz/server-client'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
@@ -222,3 +223,18 @@ export const resolveTracks = async (
 
   return results.map((result) => toResolvedTrack(result, lookup, { artists, newArtistClashes }, albumsWaitingForImport))
 }
+
+/**
+ * Fills the MusicBrainz ISRC cache with the ISRCs of `tracks`, so resolving them later costs no ISRC
+ * request. Tracks without an ISRC are skipped. Never rejects; see `warmReleaseGroupsByIsrcs`.
+ */
+export const warmIsrcCache = (
+  tracks: StoredTrack[],
+  signal?: AbortSignal,
+  retryBudgetMs: number = MUSICBRAINZ_RETRY_BUDGET_MS,
+): Promise<void> =>
+  warmReleaseGroupsByIsrcs(
+    tracks.flatMap(({ isrc }) => (isrc ? [isrc] : [])),
+    signal,
+    { retryBudgetMs },
+  )

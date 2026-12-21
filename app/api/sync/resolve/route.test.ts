@@ -265,6 +265,87 @@ describe('/api/sync/resolve', () => {
     expect(resolveSpy.mock.calls[0][3]).toBe(request.signal);
   });
 
+  describe('warming the MusicBrainz cache', () => {
+    const randomIsrc = (): string =>
+      `GB${Math.random().toString(36).slice(2, 5).toUpperCase()}${String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0')}`;
+
+    const savePlaylistWithIsrcs = (states: TrackState[]): { spotifyPlaylistId: string; isrcs: string[] } => {
+      const tracks = states.map(() => ({ ...buildTrack(), isrc: randomIsrc() }));
+      return { spotifyPlaylistId: savePlaylist(tracks, states), isrcs: tracks.map(({ isrc }) => isrc) };
+    };
+
+    it("warms the ISRCs of the playlist's other missing songs once the batch is resolved", async () => {
+      const { spotifyPlaylistId } = savePlaylistWithIsrcs(['not-found', 'matched', 'unavailable', 'not-found', 'not-found']);
+      const resolveSpy = vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([]);
+      const warmSpy = vi.spyOn(resolveTracksModule, 'warmIsrcCache').mockResolvedValue(undefined);
+      const request = postResolve({ spotifyPlaylistId, positions: [0, 4], mode: 'full-release' });
+
+      await POST(request);
+
+      expect({
+        warmed: warmSpy.mock.calls[0][0].map(({ position }) => position),
+        signal: warmSpy.mock.calls[0][1],
+        retryBudgetMs: warmSpy.mock.calls[0][2],
+        afterTheBatch: warmSpy.mock.invocationCallOrder[0] > resolveSpy.mock.invocationCallOrder[0],
+      }).toEqual({ warmed: [2, 3], signal: request.signal, retryBudgetMs: 10_000, afterTheBatch: true });
+    });
+
+    it("looks up the batch's ISRCs in the first MusicBrainz call and the others after", async () => {
+      const { spotifyPlaylistId, isrcs } = savePlaylistWithIsrcs(['not-found', 'not-found']);
+      const fetchMock = vi.fn<(url: string) => Promise<Response>>(async () => Response.json({ count: 0, recordings: [] }));
+      vi.stubGlobal('fetch', fetchMock);
+      const isrcQueries = (): string[][] =>
+        fetchMock.mock.calls
+          .map(([url]) => new URL(String(url)).searchParams.get('query') ?? '')
+          .filter((query) => query.startsWith('isrc:'))
+          .map((query) => query.split(' OR ').map((term) => term.replace('isrc:', '')));
+
+      await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+      await vi.waitFor(() => expect(isrcQueries()).toHaveLength(2), { timeout: 5000 });
+
+      expect(isrcQueries()).toEqual([[isrcs[0]], [isrcs[1]]]);
+    });
+
+    it('answers the batch without waiting for the warm', async () => {
+      const { spotifyPlaylistId } = savePlaylistWithIsrcs(['not-found', 'not-found']);
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ count: 0, recordings: [] })));
+      vi.spyOn(resolveTracksModule, 'warmIsrcCache').mockReturnValue(new Promise(() => undefined));
+
+      const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+
+      expect(response.status).toBe(200);
+    });
+
+    it("keeps the batch's results when the warm fails", async () => {
+      const tracks = [buildTrack(), { ...buildTrack(), isrc: randomIsrc() }];
+      const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'not-found']);
+      const album = albumFor(tracks[0]);
+      lookupAlbums.mockImplementation((term: string) => Promise.resolve(term.includes(tracks[0].artists[0]) ? [album] : []));
+      vi.spyOn(resolveTracksModule, 'warmIsrcCache').mockRejectedValue(new Error(randomText('warm failed')));
+
+      const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+
+      expect(await response.json()).toEqual({
+        results: [expect.objectContaining({ position: 0, error: null, release: expect.objectContaining({ foreignAlbumId: album.foreignAlbumId }) })],
+      });
+    });
+
+    it('does not warm when the caller aborts while resolving', async () => {
+      const { spotifyPlaylistId } = savePlaylistWithIsrcs(['not-found', 'not-found']);
+      const controller = new AbortController();
+      vi.spyOn(resolveTracksModule, 'resolveTracks').mockImplementation(async () => {
+        controller.abort();
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      });
+      const warmSpy = vi.spyOn(resolveTracksModule, 'warmIsrcCache');
+      const request = new Request(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }), { signal: controller.signal });
+
+      await POST(request);
+
+      expect(warmSpy).not.toHaveBeenCalled();
+    });
+  });
+
   it("reads Lidarr's artist list once for two resolves in a row", async () => {
     const tracks = [buildTrack(), buildTrack()];
     const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'not-found']);

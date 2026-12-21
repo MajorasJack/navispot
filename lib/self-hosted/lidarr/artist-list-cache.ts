@@ -1,4 +1,5 @@
 import 'server-only'
+import { untilAborted } from '@/lib/support/until-aborted'
 import type { LidarrClient } from './client'
 import type { LidarrArtist } from './types'
 
@@ -35,17 +36,6 @@ const startRead = (lidarr: ArtistLister): SharedArtistList => {
   artistListHolder[ARTIST_LIST_KEY] = shared
 
   return shared
-}
-
-const untilAborted = <Value>(pending: Promise<Value>, signal?: AbortSignal): Promise<Value> => {
-  if (!signal) return pending
-  if (signal.aborted) return Promise.reject(signal.reason)
-
-  return new Promise<Value>((resolve, reject) => {
-    const abort = (): void => reject(signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
-    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-  })
 }
 
 /**

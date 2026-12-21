@@ -2,6 +2,7 @@ import 'server-only'
 import { normalizeArtistName } from '@/lib/matching/fuzzy'
 import { cleanSearchTitle, normaliseTitle } from '@/lib/self-hosted/lidarr/release-selection'
 import { createTtlCache } from '@/lib/support/ttl-cache'
+import { untilAborted } from '@/lib/support/until-aborted'
 
 export interface MbReleaseGroup {
   id: string
@@ -132,6 +133,8 @@ const releaseGroupsByIsrcCache = createTtlCache<string, MbReleaseGroup[]>({
   ttlMs: ISRC_CACHE_TTL_MS,
   maxEntries: ISRC_CACHE_MAX_ENTRIES,
 })
+
+const releaseGroupsInFlightByIsrc = new Map<string, Promise<MbReleaseGroup[]>>()
 
 const releaseGroupsByRecordingCache = createTtlCache<string, MbReleaseGroup[]>({
   ttlMs: RECORDING_CACHE_TTL_MS,
@@ -293,12 +296,69 @@ const lookUpChunk = async (
 }
 
 /**
+ * Looks up uncached ISRCs in requests of up to 25, one after another, caching and recording each answer
+ * in `results`. While a request is in flight its ISRCs can be shared by other lookups.
+ */
+const fetchUncachedIsrcs = async (
+  isrcs: string[],
+  results: Map<string, MbReleaseGroup[]>,
+  signal: AbortSignal | undefined,
+  options: MusicBrainzRequestOptions,
+): Promise<void> => {
+  for (let start = 0; start < isrcs.length; start += ISRCS_PER_REQUEST) {
+    const chunk = isrcs.slice(start, start + ISRCS_PER_REQUEST)
+    const lookup = lookUpChunk(chunk, signal, options)
+    const sharedByIsrc = new Map(chunk.map((isrc) => [isrc, lookup.then((found) => found.get(isrc) ?? [])]))
+    sharedByIsrc.forEach((shared, isrc) => {
+      shared.catch((): void => undefined)
+      releaseGroupsInFlightByIsrc.set(isrc, shared)
+    })
+
+    try {
+      for (const [isrc, groups] of await lookup) {
+        releaseGroupsByIsrcCache.set(isrc, groups)
+        results.set(isrc, groups)
+      }
+    } finally {
+      sharedByIsrc.forEach((shared, isrc) => {
+        if (releaseGroupsInFlightByIsrc.get(isrc) === shared) releaseGroupsInFlightByIsrc.delete(isrc)
+      })
+    }
+  }
+}
+
+/**
+ * Waits for the lookups of other callers that were already fetching some of the ISRCs, recording each
+ * answer in `results`, and gives the ISRCs whose shared lookup failed so they can be looked up again.
+ */
+const awaitSharedIsrcs = async (
+  shared: [string, Promise<MbReleaseGroup[]>][],
+  results: Map<string, MbReleaseGroup[]>,
+  signal: AbortSignal | undefined,
+): Promise<string[]> => {
+  const failed = await Promise.all(
+    shared.map(async ([isrc, groups]): Promise<string[]> => {
+      try {
+        results.set(isrc, await untilAborted(groups, signal))
+        return []
+      } catch (error) {
+        if (signal?.aborted) throw error
+        return [isrc]
+      }
+    }),
+  )
+
+  return failed.flat()
+}
+
+/**
  * Looks up the release groups of every given ISRC, searching MusicBrainz for up to 25 ISRCs
  * per request. The result is keyed by the normalised (trimmed, upper case) ISRC and holds an
  * entry for every ISRC given: an empty list when it is malformed or MusicBrainz has no
  * recording for it. Results are cached for 24 hours; failures, including an abort from the caller's
- * signal, are not cached and reject. A busy MusicBrainz is retried for `options.retryBudgetMs`, as
- * `requestWithRetry` does.
+ * signal, are not cached and reject. An ISRC another lookup is already fetching shares that request; if
+ * it fails, or its caller aborts, the ISRC is looked up again here, so another caller's failure is never
+ * this one's. A busy MusicBrainz is retried for `options.retryBudgetMs`, as `requestWithRetry` does.
  */
 export const lookupReleaseGroupsByIsrcs = async (
   isrcs: string[],
@@ -308,25 +368,52 @@ export const lookupReleaseGroupsByIsrcs = async (
   const requested = [...new Set(isrcs.map(normaliseIsrc))]
   const results = new Map<string, MbReleaseGroup[]>()
   const uncached: string[] = []
+  const shared: [string, Promise<MbReleaseGroup[]>][] = []
 
   for (const isrc of requested) {
     const cached = ISRC_PATTERN.test(isrc) ? releaseGroupsByIsrcCache.get(isrc) : []
+    const inFlight = releaseGroupsInFlightByIsrc.get(isrc)
     if (cached) {
       results.set(isrc, cached)
+    } else if (inFlight) {
+      shared.push([isrc, inFlight])
     } else {
       uncached.push(isrc)
     }
   }
 
-  for (let start = 0; start < uncached.length; start += ISRCS_PER_REQUEST) {
-    for (const [isrc, groups] of await lookUpChunk(uncached.slice(start, start + ISRCS_PER_REQUEST), signal, options)) {
-      releaseGroupsByIsrcCache.set(isrc, groups)
-      results.set(isrc, groups)
-    }
-  }
+  await fetchUncachedIsrcs(uncached, results, signal, options)
+  await fetchUncachedIsrcs(await awaitSharedIsrcs(shared, results, signal), results, signal, options)
 
   return new Map(requested.map((isrc) => [isrc, results.get(isrc) ?? []]))
 }
+
+const isWarmable = (isrc: string): boolean =>
+  ISRC_PATTERN.test(isrc) && releaseGroupsByIsrcCache.get(isrc) === undefined && !releaseGroupsInFlightByIsrc.has(isrc)
+
+const warmInTurn = async (isrcs: string[], signal: AbortSignal | undefined, options: MusicBrainzRequestOptions): Promise<void> => {
+  const warmable = isrcs.filter(isWarmable)
+  if (warmable.length === 0 || signal?.aborted) return
+
+  const warmed = await lookupReleaseGroupsByIsrcs(warmable.slice(0, ISRCS_PER_REQUEST), signal, options).then(
+    (): boolean => true,
+    (): boolean => false,
+  )
+  if (warmed) await warmInTurn(warmable.slice(ISRCS_PER_REQUEST), signal, options)
+}
+
+/**
+ * Fills the ISRC cache ahead of need, so later lookups of these ISRCs cost no MusicBrainz request. ISRCs
+ * are looked up in the order given, 25 per request and one request at a time, so other MusicBrainz calls
+ * wait behind at most one of them; ISRCs already cached, malformed, or being fetched by another lookup are
+ * skipped. Never rejects: it stops quietly at the first failure, such as a MusicBrainz too busy to answer
+ * within `options.retryBudgetMs`, or when `signal` aborts.
+ */
+export const warmReleaseGroupsByIsrcs = (
+  isrcs: string[],
+  signal?: AbortSignal,
+  options: MusicBrainzRequestOptions = {},
+): Promise<void> => warmInTurn([...new Set(isrcs.map(normaliseIsrc))], signal, options)
 
 const escapeLucene = (value: string): string => value.replace(LUCENE_SPECIAL_CHARACTERS, '\\$&')
 

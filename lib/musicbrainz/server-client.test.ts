@@ -500,6 +500,127 @@ describe('musicbrainz server client', () => {
       expect(groups.get('NOPE')).toEqual([])
       expect(fetchMock).not.toHaveBeenCalled()
     })
+    describe('with a lookup already in flight', () => {
+      it('shares the request of a lookup in flight for the same ISRC', async () => {
+        fetchMock.mockImplementation(async () =>
+          searchResponse([recording([firstIsrc], [release({ id: 'group-1', title: 'First', 'primary-type': 'Album' })])]),
+        )
+
+        const lookups = Promise.all([client.lookupReleaseGroupsByIsrcs([firstIsrc]), client.lookupReleaseGroupsByIsrcs([firstIsrc])])
+        await vi.advanceTimersByTimeAsync(1000)
+        const groups = await lookups
+
+        expect({
+          calls: fetchMock.mock.calls.length,
+          ids: groups.map((found) => found.get(firstIsrc)?.map(({ id }) => id)),
+        }).toEqual({ calls: 1, ids: [['group-1'], ['group-1']] })
+      })
+
+      it('looks an ISRC up itself when the lookup it was sharing fails', async () => {
+        fetchMock
+          .mockResolvedValueOnce(new Response('', { status: 400 }))
+          .mockResolvedValueOnce(
+            searchResponse([recording([firstIsrc], [release({ id: 'group-1', title: 'First', 'primary-type': 'Album' })])]),
+          )
+
+        const failing = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+        const failure = expect(failing).rejects.toThrow('MusicBrainz responded with status 400')
+        const sharing = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+        await vi.advanceTimersByTimeAsync(1000)
+
+        await failure
+        expect((await sharing).get(firstIsrc)?.map(({ id }) => id)).toEqual(['group-1'])
+      })
+
+      it('looks an ISRC up itself when the caller of the lookup it was sharing aborts', async () => {
+        fetchMock.mockImplementation(async () => searchResponse([]))
+        const controller = new AbortController()
+
+        const aborted = client.lookupReleaseGroupsByIsrcs([firstIsrc], controller.signal)
+        const failure = expect(aborted).rejects.toMatchObject({ name: 'AbortError' })
+        const sharing = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+        controller.abort()
+        await vi.advanceTimersByTimeAsync(1000)
+
+        await failure
+        await expect(sharing).resolves.toEqual(new Map([[firstIsrc, []]]))
+      })
+    })
+
+    describe('warmReleaseGroupsByIsrcs', () => {
+      const randomIsrcs = (count: number): string[] =>
+        Array.from({ length: count }, () => `GB${Math.random().toString(36).slice(2, 5).toUpperCase()}${String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0')}`)
+
+      const requestedIsrcs = (callIndex: number): string[] =>
+        (requestedQuery(callIndex).get('query') ?? '').split(' OR ').map((term) => term.replace('isrc:', ''))
+
+      it('looks the ISRCs up in calls of 25, in the order given', async () => {
+        fetchMock.mockImplementation(async () => searchResponse([]))
+        const isrcs = randomIsrcs(30)
+
+        const warming = client.warmReleaseGroupsByIsrcs(isrcs)
+        await vi.advanceTimersByTimeAsync(2000)
+        await warming
+
+        expect([requestedIsrcs(0), requestedIsrcs(1)]).toEqual([isrcs.slice(0, 25), isrcs.slice(25)])
+      })
+
+      it('caches what it looks up', async () => {
+        fetchMock.mockImplementation(async () => searchResponse([]))
+        const isrcs = randomIsrcs(3)
+        await client.warmReleaseGroupsByIsrcs(isrcs)
+
+        await client.lookupReleaseGroupsByIsrcs(isrcs)
+
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+      })
+
+      it('skips ISRCs that are already cached', async () => {
+        fetchMock.mockImplementation(async () => searchResponse([]))
+        const [cachedIsrc, uncachedIsrc] = randomIsrcs(2)
+        await client.lookupReleaseGroupsByIsrcs([cachedIsrc])
+
+        const warming = client.warmReleaseGroupsByIsrcs([cachedIsrc, uncachedIsrc])
+        await vi.advanceTimersByTimeAsync(1000)
+        await warming
+
+        expect({ calls: fetchMock.mock.calls.length, warmed: requestedIsrcs(1) }).toEqual({ calls: 2, warmed: [uncachedIsrc] })
+      })
+
+      it('skips ISRCs another lookup is already fetching', async () => {
+        fetchMock.mockImplementation(async () => searchResponse([]))
+        const [fetchingIsrc, otherIsrc] = randomIsrcs(2)
+
+        const lookup = client.lookupReleaseGroupsByIsrcs([fetchingIsrc])
+        const warming = client.warmReleaseGroupsByIsrcs([fetchingIsrc, otherIsrc])
+        await vi.advanceTimersByTimeAsync(1000)
+        await Promise.all([lookup, warming])
+
+        expect({ calls: fetchMock.mock.calls.length, warmed: requestedIsrcs(1) }).toEqual({ calls: 2, warmed: [otherIsrc] })
+      })
+
+      it('gives up quietly at the first call MusicBrainz is too busy for', async () => {
+        fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+
+        const warming = client.warmReleaseGroupsByIsrcs(randomIsrcs(30), undefined, { retryBudgetMs: 10_000 })
+        await vi.advanceTimersByTimeAsync(60_000)
+
+        await expect(warming).resolves.toBeUndefined()
+        expect(fetchMock).toHaveBeenCalledTimes(4)
+      })
+
+      it('stops quietly when the caller aborts', async () => {
+        fetchMock.mockImplementation(async () => searchResponse([]))
+        const controller = new AbortController()
+
+        const warming = client.warmReleaseGroupsByIsrcs(randomIsrcs(30), controller.signal)
+        controller.abort()
+        await vi.advanceTimersByTimeAsync(2000)
+
+        await expect(warming).resolves.toBeUndefined()
+        expect(fetchMock).not.toHaveBeenCalled()
+      })
+    })
   })
 
   describe('requestWithRetry', () => {
