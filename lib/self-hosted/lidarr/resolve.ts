@@ -33,9 +33,9 @@ interface Failure {
   errorKind: ResolveErrorKind
 }
 
-interface IsrcOutcome {
+interface StageOutcome {
   found: Found | null
-  failure?: unknown
+  temporaryFailure?: unknown
 }
 
 const UNEXPECTED_RESPONSE_MESSAGE = 'Lidarr returned an unexpected response'
@@ -110,11 +110,13 @@ const findByReleaseGroup = async (
   return album ? { album, fellBackToAlbum: selection.fellBackToAlbum } : null
 }
 
+const isTemporary = (error: unknown): boolean => failureFor(error).errorKind === 'temporary'
+
 /**
- * Looks the song up by its ISRC. A failure does not stop the later stages, so it is returned for
- * reporting when they find nothing either.
+ * Looks the song up by its ISRC. A temporary failure does not stop the later stages, so it is
+ * returned for reporting when they find nothing either; any other failure counts as no match.
  */
-const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<IsrcOutcome> => {
+const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<StageOutcome> => {
   const { lookupIsrc, signal } = dependencies
   if (!song.isrc) return { found: null }
 
@@ -122,13 +124,13 @@ const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencie
     if (signal?.aborted) throw error
     return null
   })
-  if (groups === null) return { found: null, failure: new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE) }
+  if (groups === null) return { found: null, temporaryFailure: new MusicBrainzSearchError(MUSICBRAINZ_BUSY_MESSAGE) }
 
   try {
     return { found: await findByReleaseGroup(groups, song, dependencies) }
   } catch (failure) {
     if (signal?.aborted) throw failure
-    return { found: null, failure }
+    return isTemporary(failure) ? { found: null, temporaryFailure: failure } : { found: null }
   }
 }
 
@@ -155,11 +157,13 @@ const isTermSpecificFailure = (error: unknown): boolean =>
 /**
  * Searches Lidarr by text, trying each stage's terms in order and stopping at the first that
  * gives a qualifying match. A term Lidarr fails to search counts as having no results; the
- * song only errors when every term searched failed.
+ * song only errors when every term searched failed. When nothing is found and a term failed
+ * temporarily, that failure is returned for reporting.
  */
-const findByText = async (song: SongToResolve, { lidarr, signal }: ResolverDependencies): Promise<Found | null> => {
+const findByText = async (song: SongToResolve, { lidarr, signal }: ResolverDependencies): Promise<StageOutcome> => {
   const albumsByTerm = new Map<string, LidarrAlbum[]>()
   let lastFailure: unknown
+  let temporaryFailure: unknown
   let hasSearched = false
 
   const search = async (term: string): Promise<LidarrAlbum[]> => {
@@ -175,6 +179,7 @@ const findByText = async (song: SongToResolve, { lidarr, signal }: ResolverDepen
     } catch (error) {
       if (!isTermSpecificFailure(error)) throw error
       lastFailure = error
+      if (isTemporary(error)) temporaryFailure = error
       albumsByTerm.set(term, [])
 
       return []
@@ -205,7 +210,7 @@ const findByText = async (song: SongToResolve, { lidarr, signal }: ResolverDepen
 
   if (!found && !hasSearched && lastFailure !== undefined) throw lastFailure
 
-  return found
+  return found || temporaryFailure === undefined ? { found } : { found, temporaryFailure }
 }
 
 /**
@@ -229,10 +234,10 @@ export const prefetchIsrcLookup = (
  * text search, and last a MusicBrainz recording search by artist and title when one is given.
  * A match from either text stage is reported as found by `text`. Failures are returned as
  * `error` on the result rather than thrown, with an `errorKind` telling a busy or unreachable
- * service (`temporary`) from one that will not change on a retry (`permanent`). A failed ISRC
- * lookup does not stop the later stages, but when they find nothing it is reported in place of a
- * plain not-found. Every lookup gets the caller's `signal`; once it is aborted the abort is rethrown
- * rather than reported as a failure of the song.
+ * service (`temporary`) from one that will not change on a retry (`permanent`). An ISRC lookup or
+ * a Lidarr text search that failed temporarily does not stop the later stages, but when they find
+ * nothing it is reported in place of a plain not-found. Every lookup gets the caller's `signal`;
+ * once it is aborted the abort is rethrown rather than reported as a failure of the song.
  */
 export const resolveSong = async (
   song: SongToResolve,
@@ -241,9 +246,9 @@ export const resolveSong = async (
   const unresolved = { key: song.key, release: null, foundBy: null, fellBackToAlbum: false }
 
   try {
-    const { found: isrcMatch, failure: isrcFailure } = await findByIsrc(song, dependencies)
-    const found =
-      isrcMatch ?? (await findByText(song, dependencies)) ?? (await findByRecording(song, dependencies))
+    const { found: isrcMatch, temporaryFailure: isrcFailure } = await findByIsrc(song, dependencies)
+    const text = isrcMatch ? { found: null } : await findByText(song, dependencies)
+    const found = isrcMatch ?? text.found ?? (await findByRecording(song, dependencies))
 
     if (found) {
       return {
@@ -254,7 +259,9 @@ export const resolveSong = async (
       }
     }
 
-    return isrcFailure === undefined ? unresolved : { ...unresolved, ...failureFor(isrcFailure) }
+    const temporaryFailure = isrcFailure ?? text.temporaryFailure
+
+    return temporaryFailure === undefined ? unresolved : { ...unresolved, ...failureFor(temporaryFailure) }
   } catch (error) {
     if (dependencies.signal?.aborted) throw error
     return { ...unresolved, ...failureFor(error) }

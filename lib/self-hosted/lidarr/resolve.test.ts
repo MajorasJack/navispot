@@ -218,7 +218,18 @@ describe('resolveSong', () => {
     expect(result.error).toBeUndefined()
   })
 
-  it('reports no release rather than an error when one term returned nothing and the others failed', async () => {
+  it('reports no release rather than an error when one term returned nothing and the others were not found', async () => {
+    const lookupAlbums = vi.fn(async (term: string) => {
+      if (term === 'Discovery') return []
+      throw new LidarrError('not-found', 'status 404', 404)
+    })
+
+    const result = await resolveSong(buildSong({ isrc: undefined }), { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
+
+    expect(result).toEqual({ key: 'song-1', release: null, foundBy: null, fellBackToAlbum: false })
+  })
+
+  it("reports Lidarr's metadata server as busy when a term failed with a 5xx and nothing was found", async () => {
     const lookupAlbums = vi.fn(async (term: string) => {
       if (term === 'Discovery') return []
       throw new LidarrError('bad-response', 'status 503', 503)
@@ -226,7 +237,14 @@ describe('resolveSong', () => {
 
     const result = await resolveSong(buildSong({ isrc: undefined }), { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
 
-    expect(result).toEqual({ key: 'song-1', release: null, foundBy: null, fellBackToAlbum: false })
+    expect(result).toEqual({
+      key: 'song-1',
+      release: null,
+      foundBy: null,
+      fellBackToAlbum: false,
+      error: "Lidarr's metadata server is busy — try again",
+      errorKind: 'temporary',
+    })
   })
 
   it('reports an error when every term fails', async () => {
@@ -428,6 +446,36 @@ describe('resolveSong after a failed ISRC lookup', () => {
     })
 
     expect(result).toMatchObject({ error: "Lidarr's metadata server is busy — try again", errorKind: 'temporary' })
+  })
+
+  it('treats a Lidarr 404 for the ISRC release group as no match and reports a plain not-found', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => {
+      if (term.startsWith('lidarr:')) throw new LidarrError('not-found', 'status 404', 404)
+      return []
+    })
+
+    const result = await resolveSong(isrcSong, {
+      lidarr: buildLidarr(lookupAlbums),
+      lookupIsrc: vi.fn().mockResolvedValue([buildGroup({ title: 'Let It Burn' })]),
+      searchRecordings: vi.fn().mockResolvedValue([]),
+    })
+
+    expect(result).toEqual({ key: 'song-1', release: null, foundBy: null, fellBackToAlbum: false })
+  })
+
+  it('still finds the song by text after a Lidarr 404 for the ISRC release group', async () => {
+    const textAlbum = buildAlbum({ title: 'Let It Burn', foreignAlbumId: 'text-group', artist: { artistName: 'Datsik', foreignArtistId: 'datsik' } })
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => {
+      if (term.startsWith('lidarr:')) throw new LidarrError('not-found', 'status 404', 404)
+      return [textAlbum]
+    })
+
+    const result = await resolveSong(isrcSong, {
+      lidarr: buildLidarr(lookupAlbums),
+      lookupIsrc: vi.fn().mockResolvedValue([buildGroup({ title: 'Let It Burn' })]),
+    })
+
+    expect(result).toMatchObject({ foundBy: 'text', release: { foreignAlbumId: 'text-group' } })
   })
 
   it('reports a plain not-found for a song without an ISRC failure', async () => {
