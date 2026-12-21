@@ -11,6 +11,8 @@ const MISSING_STATES: readonly TrackState[] = ['not-found', 'unavailable'];
 
 const CLIENT_CLOSED_REQUEST = 499;
 
+const REVIEW_RETRY_BUDGET_MS = 10_000;
+
 const unresolved = (position: number, error: string): ResolvedTrack => ({
   position,
   release: null,
@@ -30,7 +32,8 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * `errorKind` says whether it is `temporary` (a busy or unreachable service), `permanent`, or `not-missing` (the
  * song is no longer missing or not in the playlist, so the review drops it). A release Lidarr has downloaded and
  * is waiting to import, or failed to import, is `waitingForImport` and cannot be requested. The request's signal
- * reaches every Lidarr and MusicBrainz call, so a caller that goes away stops the work; it is answered 499. The store
+ * reaches every Lidarr and MusicBrainz call, so a caller that goes away stops the work; it is answered 499. A busy
+ * MusicBrainz is retried for ten seconds, not the usual thirty, before a song comes back busy. The store
  * and resolver modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {
@@ -62,7 +65,12 @@ export const POST = async (request: Request): Promise<Response> => {
   });
   let resolvedTracks: ResolvedTrack[];
   try {
-    resolvedTracks = await resolveTracks({ lidarr: selfHostedRuntime.lidarr }, missingTracks, mode, request.signal);
+    resolvedTracks = await resolveTracks(
+      { lidarr: selfHostedRuntime.lidarr, retryBudgetMs: REVIEW_RETRY_BUDGET_MS },
+      missingTracks,
+      mode,
+      request.signal
+    );
   } catch (error) {
     if (request.signal.aborted) return new Response(null, { status: CLIENT_CLOSED_REQUEST });
     throw error;

@@ -265,6 +265,15 @@ describe('/api/sync/resolve', () => {
     expect(resolveSpy.mock.calls[0][3]).toBe(request.signal);
   });
 
+  it('gives up on a busy MusicBrainz after ten seconds', async () => {
+    const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
+    const resolveSpy = vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([]);
+
+    await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }));
+
+    expect(resolveSpy.mock.calls[0][0]).toMatchObject({ retryBudgetMs: 10_000 });
+  });
+
   it('answers without results when the caller aborts while resolving', async () => {
     const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
     const controller = new AbortController();

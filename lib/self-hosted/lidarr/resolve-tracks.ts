@@ -1,5 +1,10 @@
 import 'server-only'
-import { lookupReleaseGroupsByIsrcs, searchReleaseGroupsByRecording } from '@/lib/musicbrainz/server-client'
+import {
+  lookupReleaseGroupsByIsrcs,
+  MUSICBRAINZ_RETRY_BUDGET_MS,
+  searchReleaseGroupsByRecording,
+} from '@/lib/musicbrainz/server-client'
+import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseMode, ResolvedTrack } from '@/lib/self-hosted/sync/types'
 import { artistClashMessage, findArtistNameClash, findNewArtistClashes, newArtistClashMessage } from './artist-clash'
@@ -12,6 +17,8 @@ export interface ResolveTracksDependencies {
   lidarr: Pick<LidarrClient, 'lookupAlbums'> & Partial<Pick<LidarrClient, 'listArtists' | 'getQueue'>>
   lookupIsrcs?: typeof lookupReleaseGroupsByIsrcs
   searchRecordings?: RecordingSearch
+  /** How long each MusicBrainz call keeps retrying a busy MusicBrainz; thirty seconds by default. */
+  retryBudgetMs?: number
 }
 
 interface RememberingLookup extends LidarrAlbumLookup {
@@ -178,13 +185,16 @@ const toResolvedTrack = (
  * whose name a different Lidarr artist, or a different new artist of another release here, already has carries
  * a `blockedReason`. A release whose Lidarr album has a download waiting for import, or that Lidarr failed to
  * import, is `waitingForImport`; Lidarr's queue is read once for this. Results keep the order of `tracks`.
- * Every Lidarr and MusicBrainz call gets `signal`, and an abort rejects instead of failing songs.
+ * Every Lidarr and MusicBrainz call gets `signal`, and an abort rejects instead of failing songs. Every MusicBrainz
+ * call retries a busy MusicBrainz for `retryBudgetMs` (thirty seconds by default) before the song is reported
+ * busy, with `errorKind` `temporary`.
  */
 export const resolveTracks = async (
   {
     lidarr,
     lookupIsrcs = lookupReleaseGroupsByIsrcs,
     searchRecordings = searchReleaseGroupsByRecording,
+    retryBudgetMs = MUSICBRAINZ_RETRY_BUDGET_MS,
   }: ResolveTracksDependencies,
   tracks: StoredTrack[],
   mode: ReleaseMode,
@@ -192,7 +202,14 @@ export const resolveTracks = async (
 ): Promise<ResolvedTrack[]> => {
   const songs = tracks.map((track) => toSong(track, mode))
   const lookup = rememberingLookup(lidarr)
-  const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs, signal), searchRecordings, signal }
+  const musicBrainzOptions = { retryBudgetMs }
+  const dependencies = {
+    lidarr: lookup,
+    lookupIsrc: prefetchIsrcLookup(songs, (isrcs, lookupSignal) => lookupIsrcs(isrcs, lookupSignal, musicBrainzOptions), signal),
+    searchRecordings: (artist: string, title: string, searchSignal?: AbortSignal): Promise<MbReleaseGroup[]> =>
+      searchRecordings(artist, title, searchSignal, musicBrainzOptions),
+    signal,
+  }
 
   const results = await mapWithConcurrency(songs, RESOLVE_CONCURRENCY, (song) => resolveSong(song, dependencies))
   const [artists, albumsWaitingForImport] = await Promise.all([

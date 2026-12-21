@@ -74,7 +74,7 @@ describe('resolveTracks', () => {
 
     const results = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs, searchRecordings: noRecordings }, [track], 'full-release')
 
-    expect(lookupIsrcs).toHaveBeenCalledWith([isrc], undefined)
+    expect(lookupIsrcs).toHaveBeenCalledWith([isrc], undefined, { retryBudgetMs: 30_000 })
     expect(lookupAlbums).toHaveBeenCalledWith(`lidarr:${album.foreignAlbumId}`, undefined)
     expect(results).toEqual([
       {
@@ -232,7 +232,7 @@ describe('resolveTracks', () => {
 
     const [result] = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn(), searchRecordings }, [track], 'full-release')
 
-    expect(searchRecordings).toHaveBeenCalledWith(track.artists[0], track.title, undefined)
+    expect(searchRecordings).toHaveBeenCalledWith(track.artists[0], track.title, undefined, { retryBudgetMs: 30_000 })
     expect(result).toMatchObject({ foundBy: 'text', error: null, release: { foreignAlbumId: album.foreignAlbumId } })
   })
 
@@ -398,6 +398,32 @@ describe('resolveTracks', () => {
       await resolveTracks({ lidarr: { lookupAlbums, getQueue }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, tracks, 'full-release')
 
       expect(getQueue).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('with a MusicBrainz retry budget', () => {
+    const resolveWithBudget = async (retryBudgetMs?: number): Promise<{ isrcs: unknown; recordings: unknown }> => {
+      const lookupIsrcs = vi.fn().mockResolvedValue(new Map())
+      const searchRecordings = vi.fn().mockResolvedValue([])
+      const track = buildTrack(0, { isrc: randomIsrc() })
+
+      await resolveTracks(
+        { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs, searchRecordings, ...(retryBudgetMs === undefined ? {} : { retryBudgetMs }) },
+        [track],
+        'full-release',
+      )
+
+      return { isrcs: lookupIsrcs.mock.calls[0][2], recordings: searchRecordings.mock.calls[0][3] }
+    }
+
+    it('gives every MusicBrainz call the budget it is passed', async () => {
+      const retryBudgetMs = Math.floor(Math.random() * 20_000) + 1000
+
+      expect(await resolveWithBudget(retryBudgetMs)).toEqual({ isrcs: { retryBudgetMs }, recordings: { retryBudgetMs } })
+    })
+
+    it('gives every MusicBrainz call the default thirty second budget when none is passed', async () => {
+      expect(await resolveWithBudget()).toEqual({ isrcs: { retryBudgetMs: 30_000 }, recordings: { retryBudgetMs: 30_000 } })
     })
   })
 

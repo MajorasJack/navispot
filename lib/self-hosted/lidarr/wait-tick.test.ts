@@ -220,6 +220,15 @@ describe('createWaitTick', () => {
     expect(readWait(trackKey)).toMatchObject({ checks: 0, nextCheckAt: at(15 * 60_000) })
   })
 
+  it('resolves with the default MusicBrainz retry budget', async () => {
+    waitFor()
+    const resolveSpy = vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([found(0)])
+
+    await runTick()
+
+    expect(resolveSpy.mock.calls[0][0]).not.toHaveProperty('retryBudgetMs')
+  })
+
   it('stores the error redacted', async () => {
     const trackKey = waitFor()
     vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([failed(0, `Lidarr refused key ${API_KEY}`, 'permanent')])

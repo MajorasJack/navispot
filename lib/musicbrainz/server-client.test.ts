@@ -552,6 +552,43 @@ describe('musicbrainz server client', () => {
       expect(startTimes).toEqual([0, 1000, 3000, 7000, 15_000, 23_000])
     })
 
+    it('gives up once a shorter retry budget is spent', async () => {
+      const startTimes = recordStartTimes(async () => unavailable())
+
+      const response = client.requestWithRetry(url, undefined, { retryBudgetMs: 10_000 })
+      const failure = expect(response).rejects.toMatchObject({ message: 'MusicBrainz is unavailable', temporary: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
+      expect(startTimes).toEqual([0, 1000, 3000, 7000])
+    })
+
+    it('keeps a thirty second budget by default', () => {
+      expect(client.MUSICBRAINZ_RETRY_BUDGET_MS).toBe(30_000)
+    })
+
+    it('gives an ISRC lookup the retry budget it is passed', async () => {
+      const startTimes = recordStartTimes(async () => unavailable())
+
+      const lookup = client.lookupReleaseGroupsByIsrcs(['GBAYE0000001'], undefined, { retryBudgetMs: 10_000 })
+      const failure = expect(lookup).rejects.toMatchObject({ temporary: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
+      expect(startTimes).toEqual([0, 1000, 3000, 7000])
+    })
+
+    it('gives a recording search the retry budget it is passed', async () => {
+      const startTimes = recordStartTimes(async () => unavailable())
+
+      const search = client.searchReleaseGroupsByRecording('Disgracing', 'Song', undefined, { retryBudgetMs: 10_000 })
+      const failure = expect(search).rejects.toMatchObject({ temporary: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
+      expect(startTimes).toEqual([0, 1000, 3000, 7000])
+    })
+
     it('waits for Retry-After when it is ten seconds or less', async () => {
       fetchMock
         .mockResolvedValueOnce(unavailable({ 'Retry-After': '3' }))

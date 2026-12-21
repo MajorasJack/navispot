@@ -1,5 +1,5 @@
 import 'server-only'
-import { MusicBrainzError, normaliseIsrc, type MbReleaseGroup } from '@/lib/musicbrainz/server-client'
+import { MusicBrainzError, normaliseIsrc, type MbReleaseGroup, type MusicBrainzRequestOptions } from '@/lib/musicbrainz/server-client'
 import {
   buildSearchTerms,
   pickIsrcFallbackGroup,
@@ -20,7 +20,12 @@ import {
 
 export type IsrcLookup = (isrc: string) => Promise<MbReleaseGroup[]>
 
-export type RecordingSearch = (artist: string, title: string, signal?: AbortSignal) => Promise<MbReleaseGroup[]>
+export type RecordingSearch = (
+  artist: string,
+  title: string,
+  signal?: AbortSignal,
+  options?: MusicBrainzRequestOptions,
+) => Promise<MbReleaseGroup[]>
 
 interface ResolverDependencies {
   lidarr: LidarrAlbumLookup

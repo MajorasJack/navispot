@@ -37,6 +37,14 @@ interface MbRecordingSearchResponse {
 
 type MbRecording = NonNullable<MbRecordingSearchResponse['recordings']>[number]
 
+/** How long a MusicBrainz request keeps retrying a busy or unreachable MusicBrainz unless told otherwise. */
+export const MUSICBRAINZ_RETRY_BUDGET_MS = 30_000
+
+/** Options for a MusicBrainz request: `retryBudgetMs` is how long to keep retrying, thirty seconds by default. */
+export interface MusicBrainzRequestOptions {
+  retryBudgetMs?: number
+}
+
 export const MUSICBRAINZ_USER_AGENT = 'NaviSpot/0.1.0 ( https://github.com/betsha1830/navispot )'
 
 const MUSICBRAINZ_BASE_URL = 'https://musicbrainz.org/ws/2'
@@ -44,7 +52,6 @@ const REQUEST_TIMEOUT_MS = 10_000
 const RATE_INTERVAL_MS = 1_000
 const MAXIMUM_RETRY_AFTER_MS = 10_000
 const RETRY_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000]
-const RETRY_BUDGET_MS = 30_000
 const RETRYABLE_STATUSES = new Set([500, 502, 503, 504])
 const PAGE_SIZE = 100
 const MAXIMUM_PAGES = 5
@@ -158,7 +165,7 @@ type Attempt = { response: Response } | { failure: unknown }
 
 /**
  * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 500, 502, 503 or 504,
- * a network error or a timed out attempt until about thirty seconds have passed. Each retry backs off one,
+ * a network error or a timed out attempt until `retryBudgetMs` (thirty seconds by default) has passed. Each retry backs off one,
  * two, four then eight seconds, or waits for `Retry-After` instead when that is longer and ten seconds or
  * less; every attempt still waits its turn in the rate queue. A retry whose wait would end past the
  * budget is not made: a temporary `MusicBrainzError` is thrown, "MusicBrainz is unavailable" after a busy
@@ -168,7 +175,10 @@ type Attempt = { response: Response } | { failure: unknown }
 export const requestWithRetry = async (
   url: string,
   signal?: AbortSignal,
-  { delay = sleep }: { delay?: (durationMs: number, signal?: AbortSignal) => Promise<void> } = {},
+  {
+    delay = sleep,
+    retryBudgetMs = MUSICBRAINZ_RETRY_BUDGET_MS,
+  }: MusicBrainzRequestOptions & { delay?: (durationMs: number, signal?: AbortSignal) => Promise<void> } = {},
 ): Promise<Response> => {
   const startedAt = Date.now()
 
@@ -186,7 +196,7 @@ export const requestWithRetry = async (
       backoffFor(retry),
     )
     if ('response' in attempt) await attempt.response.body?.cancel()
-    if (Date.now() - startedAt + waitMs > RETRY_BUDGET_MS) {
+    if (Date.now() - startedAt + waitMs > retryBudgetMs) {
       if ('failure' in attempt) {
         throw new MusicBrainzError(
           attempt.failure instanceof Error ? attempt.failure.message : UNAVAILABLE_MESSAGE,
@@ -204,8 +214,12 @@ export const requestWithRetry = async (
 const toPrimaryType = (value: string | null | undefined): MbReleaseGroup['primaryType'] =>
   value ? (KNOWN_PRIMARY_TYPES.has(value) ? (value as MbReleaseGroup['primaryType']) : 'Other') : null
 
-const readSearch = async (url: string, signal?: AbortSignal): Promise<MbRecordingSearchResponse> => {
-  const response = await requestWithRetry(url, signal)
+const readSearch = async (
+  url: string,
+  signal: AbortSignal | undefined,
+  options: MusicBrainzRequestOptions,
+): Promise<MbRecordingSearchResponse> => {
+  const response = await requestWithRetry(url, signal, options)
 
   if (response.status === 404) {
     return { count: 0, recordings: [] }
@@ -219,11 +233,15 @@ const readSearch = async (url: string, signal?: AbortSignal): Promise<MbRecordin
   })) as MbRecordingSearchResponse
 }
 
-const searchRecordings = async (isrcs: string[], signal?: AbortSignal): Promise<MbRecording[]> => {
+const searchRecordings = async (
+  isrcs: string[],
+  signal: AbortSignal | undefined,
+  options: MusicBrainzRequestOptions,
+): Promise<MbRecording[]> => {
   const recordings: MbRecording[] = []
 
   for (let page = 0; page < MAXIMUM_PAGES; page += 1) {
-    const { count = 0, recordings: pageRecordings = [] } = await readSearch(buildSearchUrl(isrcs, recordings.length), signal)
+    const { count = 0, recordings: pageRecordings = [] } = await readSearch(buildSearchUrl(isrcs, recordings.length), signal, options)
     recordings.push(...pageRecordings)
     if (pageRecordings.length === 0 || recordings.length >= count) break
   }
@@ -257,10 +275,14 @@ const mergeReleaseGroups = (groups: Map<string, MbReleaseGroup>, recording: MbRe
   }
 }
 
-const lookUpChunk = async (isrcs: string[], signal?: AbortSignal): Promise<Map<string, MbReleaseGroup[]>> => {
+const lookUpChunk = async (
+  isrcs: string[],
+  signal: AbortSignal | undefined,
+  options: MusicBrainzRequestOptions,
+): Promise<Map<string, MbReleaseGroup[]>> => {
   const groupsByIsrc = new Map(isrcs.map((isrc) => [isrc, new Map<string, MbReleaseGroup>()]))
 
-  for (const recording of await searchRecordings(isrcs, signal)) {
+  for (const recording of await searchRecordings(isrcs, signal, options)) {
     for (const isrc of new Set((recording.isrcs ?? []).map(normaliseIsrc))) {
       const groups = groupsByIsrc.get(isrc)
       if (groups) mergeReleaseGroups(groups, recording)
@@ -275,11 +297,13 @@ const lookUpChunk = async (isrcs: string[], signal?: AbortSignal): Promise<Map<s
  * per request. The result is keyed by the normalised (trimmed, upper case) ISRC and holds an
  * entry for every ISRC given: an empty list when it is malformed or MusicBrainz has no
  * recording for it. Results are cached for 24 hours; failures, including an abort from the caller's
- * signal, are not cached and reject.
+ * signal, are not cached and reject. A busy MusicBrainz is retried for `options.retryBudgetMs`, as
+ * `requestWithRetry` does.
  */
 export const lookupReleaseGroupsByIsrcs = async (
   isrcs: string[],
   signal?: AbortSignal,
+  options: MusicBrainzRequestOptions = {},
 ): Promise<Map<string, MbReleaseGroup[]>> => {
   const requested = [...new Set(isrcs.map(normaliseIsrc))]
   const results = new Map<string, MbReleaseGroup[]>()
@@ -295,7 +319,7 @@ export const lookupReleaseGroupsByIsrcs = async (
   }
 
   for (let start = 0; start < uncached.length; start += ISRCS_PER_REQUEST) {
-    for (const [isrc, groups] of await lookUpChunk(uncached.slice(start, start + ISRCS_PER_REQUEST), signal)) {
+    for (const [isrc, groups] of await lookUpChunk(uncached.slice(start, start + ISRCS_PER_REQUEST), signal, options)) {
       releaseGroupsByIsrcCache.set(isrc, groups)
       results.set(isrc, groups)
     }
@@ -342,7 +366,8 @@ const isRecordingOf = (recording: MbRecording, artist: string, title: string): b
 /**
  * Searches MusicBrainz recordings by artist and title and returns the release groups of the
  * recordings that are by that artist and carry that title, comparing both after normalising.
- * The request shares the one-per-second rate queue and retries a 503 as `requestWithRetry` does. A failure
+ * The request shares the one-per-second rate queue and retries a 503 as `requestWithRetry` does, for
+ * `options.retryBudgetMs`. A failure
  * rejects; a 404 gives an empty list, as does an empty artist or cleaned title, without a request.
  * Answers, empty ones included, are cached for 24 hours by artist and title; failures are not cached.
  */
@@ -350,6 +375,7 @@ export const searchReleaseGroupsByRecording = async (
   artist: string,
   title: string,
   signal?: AbortSignal,
+  options: MusicBrainzRequestOptions = {},
 ): Promise<MbReleaseGroup[]> => {
   if (artist.trim() === '' || cleanSearchTitle(title) === '') return []
 
@@ -357,7 +383,7 @@ export const searchReleaseGroupsByRecording = async (
   const cached = releaseGroupsByRecordingCache.get(cacheKey)
   if (cached) return cached
 
-  const { recordings = [] } = await readSearch(buildRecordingSearchUrl(artist, title), signal)
+  const { recordings = [] } = await readSearch(buildRecordingSearchUrl(artist, title), signal, options)
   const groups = new Map<string, MbReleaseGroup>()
 
   recordings
