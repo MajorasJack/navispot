@@ -1,6 +1,6 @@
 import 'server-only'
 import { toStoreTimestamp } from '@/lib/self-hosted/store/time'
-import { LidarrError, type LidarrAlbum } from './types'
+import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
 export { LidarrError }
 
@@ -42,6 +42,7 @@ export interface LidarrClient {
   getQueue(signal?: AbortSignal): Promise<LidarrQueueItem[]>
   getHistorySince(since: string, signal?: AbortSignal): Promise<LidarrHistoryEvent[]>
   getAddOptions(signal?: AbortSignal): Promise<LidarrAddOptions>
+  listArtists(signal?: AbortSignal): Promise<LidarrArtist[]>
 }
 
 interface RawQueueRecord {
@@ -300,6 +301,13 @@ export const createLidarrClient = (
 
       return records.flatMap(toHistoryEvent)
     },
+
+    listArtists: async (signal): Promise<LidarrArtist[]> =>
+      requireRecords(await getJson<unknown>('/artist', signal)).map(({ id, artistName, foreignArtistId }) => ({
+        id: requireNumber(id),
+        artistName: requireString(artistName),
+        foreignArtistId: requireString(foreignArtistId),
+      })),
 
     getAddOptions: async (signal): Promise<LidarrAddOptions> => {
       const [rootFolders, qualityProfiles, metadataProfiles] = await Promise.all([

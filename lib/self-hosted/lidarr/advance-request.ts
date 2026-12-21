@@ -79,7 +79,8 @@ export const failedChanges = (request: StoredRequest, message: string, now: stri
 /**
  * Turns the outcome of `startRequest` into the request's changes: a release already held is in the
  * library, a started search is checked again in `SEARCH_CHECK_MS`, a release Lidarr cannot find is
- * `not-found`, and any other failure counts as an attempt through `failedChanges`.
+ * `not-found`, a blocked start gives up at once as retrying cannot help, and any other failure counts
+ * as an attempt through `failedChanges`.
  */
 export const startChanges = (request: StoredRequest, outcome: StartOutcome, now: string): RequestChanges => {
   switch (outcome.kind) {
@@ -105,6 +106,14 @@ export const startChanges = (request: StoredRequest, outcome: StartOutcome, now:
       return { ...currentChanges(request), state: 'not-found', nextCheckAt: now, lastError: outcome.message }
     case 'failed':
       return failedChanges(request, outcome.message, now)
+    case 'blocked':
+      return {
+        ...currentChanges(request),
+        state: 'gave-up',
+        attempts: request.attempts + 1,
+        nextCheckAt: now,
+        lastError: outcome.message,
+      }
   }
 }
 

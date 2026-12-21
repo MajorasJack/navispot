@@ -2,6 +2,7 @@ import 'server-only'
 import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import { toStoreTimestamp } from '@/lib/self-hosted/store/time'
 import { chooseAddTarget } from './add-target'
+import { artistClashMessage, findArtistNameClash } from './artist-clash'
 import type { LidarrClient } from './client'
 import type { StoredRequest } from './request-store'
 import { LidarrError, type LidarrAlbum } from './types'
@@ -11,6 +12,7 @@ export type StartOutcome =
   | { kind: 'searching'; lidarrAlbumId: number; lidarrArtistId: number; commandId: number; searchBaseline: string | null }
   | { kind: 'not-found'; message: 'Lidarr could not find this release' }
   | { kind: 'failed'; message: string }
+  | { kind: 'blocked'; message: string }
 
 interface LibraryIds {
   albumId: number
@@ -18,6 +20,8 @@ interface LibraryIds {
 }
 
 class StartFailure extends Error {}
+
+class StartBlocked extends Error {}
 
 const TRANSIENT_KINDS = new Set<LidarrError['kind']>(['unreachable', 'unauthorised'])
 
@@ -70,6 +74,13 @@ const ensureInLibrary = async (
     return {
       albumId: album.id,
       artistId: artistIdOf(album) ?? requireArtistId(await lidarr.getAlbum(album.id, signal)),
+    }
+  }
+
+  if (album.artist.id === undefined) {
+    const clash = findArtistNameClash(await lidarr.listArtists(signal), album.artist)
+    if (clash) {
+      throw new StartBlocked(artistClashMessage(clash.artistName))
     }
   }
 
@@ -127,6 +138,8 @@ const runStart = async (
  * artist, then starts a search whose effect can be verified later against the
  * returned `searchBaseline` (the album's previous `lastSearchTime`). A release
  * Lidarr already holds in full is reported as `in-library` without searching.
+ * A release whose artist would be added while Lidarr already has a different
+ * artist of the same name is `blocked`, as Lidarr could then import neither.
  * Transient Lidarr errors (`unreachable`, `unauthorised`) and caller aborts are
  * thrown so the caller can retry without counting an attempt; any other
  * problem is returned as `failed`. This makes no database writes.
@@ -140,6 +153,9 @@ export const startRequest = async (
   try {
     return await runStart(lidarr, request, preferences, signal)
   } catch (error) {
+    if (error instanceof StartBlocked) {
+      return { kind: 'blocked', message: error.message }
+    }
     if (error instanceof StartFailure) {
       return { kind: 'failed', message: error.message }
     }

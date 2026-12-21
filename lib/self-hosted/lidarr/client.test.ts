@@ -269,6 +269,29 @@ describe('createLidarrClient', () => {
     })
   })
 
+  it('lists the artists in the library by id, name and MusicBrainz id', async () => {
+    const artistName = `Artist ${Math.random().toString(36).slice(2)}`
+    const foreignArtistId = `mb-${Math.random().toString(36).slice(2)}`
+    const id = Math.floor(Math.random() * 1000) + 1
+    const fetchMock = stubFetch(jsonResponse([{ id, artistName, foreignArtistId, monitored: true, path: '/music/x' }]))
+
+    const artists = await createLidarrClient(config).listArtists()
+
+    expect({ url: callAt(fetchMock).url, artists }).toEqual({
+      url: 'http://lidarr:8686/api/v1/artist',
+      artists: [{ id, artistName, foreignArtistId }],
+    })
+  })
+
+  it.each([{}, [{ id: 1, artistName: 'A' }], [{ id: 1, artistName: 2, foreignArtistId: 'x' }], [{ artistName: 'A', foreignArtistId: 'x' }]])(
+    'reports an artist list of the wrong shape as bad-response',
+    async (body) => {
+      stubFetch(jsonResponse(body))
+
+      await expect(createLidarrClient(config).listArtists()).rejects.toMatchObject({ kind: 'bad-response' })
+    },
+  )
+
   it.each([401, 403])('reports status %i as unauthorised', async (status) => {
     stubFetch(jsonResponse({}, status))
 

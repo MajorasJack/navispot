@@ -3,7 +3,7 @@ import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import type { AddTarget, LidarrAddOptions, LidarrClient } from './client'
 import type { StoredRequest } from './request-store'
 import { startRequest } from './start-request'
-import { LidarrError, type LidarrAlbum } from './types'
+import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
 const noPreferences: LidarrAddPreferences = { rootFolder: null, qualityProfile: null, metadataProfile: null }
 const now = '2026-12-18T12:00:00.000Z'
@@ -66,6 +66,7 @@ const createFakeLidarr = ({
   created = buildAlbum({ id: 42, artistId: 9 }),
   options = addOptions,
   commandId = 501,
+  artists = [],
   failures = {},
 }: {
   lookup?: LidarrAlbum[]
@@ -73,6 +74,7 @@ const createFakeLidarr = ({
   created?: LidarrAlbum
   options?: LidarrAddOptions
   commandId?: number
+  artists?: LidarrArtist[]
   failures?: Partial<Record<keyof LidarrClient, Error>>
 } = {}): FakeLidarr => {
   const added: FakeLidarr['added'] = []
@@ -119,6 +121,10 @@ const createFakeLidarr = ({
     getAddOptions: vi.fn(async (): Promise<LidarrAddOptions> => {
       failIfConfigured('getAddOptions')
       return options
+    }),
+    listArtists: vi.fn(async (): Promise<LidarrArtist[]> => {
+      failIfConfigured('listArtists')
+      return artists
     }),
   }
 
@@ -188,6 +194,39 @@ describe('startRequest', () => {
       expect(outcome).toEqual({ kind: 'failed', message: 'Lidarr did not return the artist for this album' })
     })
 
+    it('gives up without adding when Lidarr has a different artist of the same name', async () => {
+      const namesake: LidarrArtist = { id: 77, artistName: 'Daft Punk', foreignArtistId: `mb-${Math.random().toString(36).slice(2)}` }
+      const lidarr = createFakeLidarr({ artists: [namesake] })
+
+      const outcome = await start(lidarr)
+
+      expect({ outcome, added: lidarr.added }).toEqual({
+        outcome: {
+          kind: 'blocked',
+          message: 'Lidarr already has a different artist called "Daft Punk"; adding another would block its imports',
+        },
+        added: [],
+      })
+    })
+
+    it('adds the album when the only artist of that name in Lidarr is the same artist', async () => {
+      const lidarr = createFakeLidarr({ artists: [{ id: 9, artistName: 'Daft Punk', foreignArtistId: 'mb-artist' }] })
+
+      await start(lidarr)
+
+      expect(lidarr.added).toHaveLength(1)
+    })
+
+    it('does not list the artists when the album comes with an artist already in Lidarr', async () => {
+      const lidarr = createFakeLidarr({
+        lookup: [buildAlbum({ artist: { id: 9, artistName: 'Daft Punk', foreignArtistId: 'mb-artist' } })],
+      })
+
+      await start(lidarr)
+
+      expect(lidarr.client.listArtists).not.toHaveBeenCalled()
+    })
+
     it('fails when the created album has no id', async () => {
       const lidarr = createFakeLidarr({ created: buildAlbum({ artistId: 9 }) })
 
@@ -198,6 +237,14 @@ describe('startRequest', () => {
   })
 
   describe('with an existing album', () => {
+    it('does not list the artists', async () => {
+      const lidarr = createFakeLidarr({ lookup: [libraryAlbum()] })
+
+      await start(lidarr)
+
+      expect(lidarr.client.listArtists).not.toHaveBeenCalled()
+    })
+
     it('monitors an unmonitored album before searching', async () => {
       const lidarr = createFakeLidarr({
         lookup: [libraryAlbum({ monitored: false })],

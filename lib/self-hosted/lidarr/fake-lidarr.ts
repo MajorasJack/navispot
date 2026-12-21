@@ -5,7 +5,7 @@ import type {
   LidarrHistoryEvent,
   LidarrQueueItem,
 } from './client'
-import { LidarrError, type LidarrAlbum } from './types'
+import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
 export interface FakeRelease {
   foreignAlbumId: string
@@ -173,6 +173,13 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
     getHistorySince: async (since): Promise<LidarrHistoryEvent[]> => {
       record('getHistorySince')
       return history.filter(({ date }) => Date.parse(date) >= Date.parse(since)).map((event) => ({ ...event }))
+    },
+
+    listArtists: async (): Promise<LidarrArtist[]> => {
+      record('listArtists')
+      const artists = new Map([...library.values()].map(({ artist }) => [artist.foreignArtistId, artist]))
+
+      return [...artists.values()].map(({ id, artistName, foreignArtistId }) => ({ id, artistName, foreignArtistId }))
     },
 
     getAddOptions: async (): Promise<LidarrAddOptions> => {

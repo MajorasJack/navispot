@@ -207,6 +207,17 @@ describe('startChanges', () => {
       lastError: 'Lidarr has no root folder',
     })
   })
+
+  it('gives up at once on a blocked start without scheduling a retry', () => {
+    const message = `Lidarr already has a different artist called "${Math.random().toString(36).slice(2)}"`
+
+    expect(startChanges(queuedRequest, { kind: 'blocked', message }, NOW)).toMatchObject({
+      state: 'gave-up',
+      attempts: 1,
+      nextCheckAt: NOW,
+      lastError: message,
+    })
+  })
 })
 
 describe('advanceRequest', () => {
