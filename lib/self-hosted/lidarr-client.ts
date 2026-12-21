@@ -1,7 +1,7 @@
-import type { ListedWait } from '@/lib/self-hosted/lidarr/wait-store';
 import { readServerError, SyncRequestError } from '@/lib/self-hosted/sync-client';
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
 import type {
+  ListedWait,
   PlaylistTrackSummary,
   ReleaseMode,
   ReleaseRequestSummary,
@@ -44,12 +44,14 @@ const sendLidarrApi = async (url: string, init: RequestInit, accessCode: string)
 const requestLidarrApi = async <T>(url: string, init: RequestInit, accessCode: string): Promise<T> =>
   (await (await sendLidarrApi(url, init, accessCode)).json()) as T;
 
-const postJson = (body: unknown, signal: AbortSignal): RequestInit => ({
-  method: 'POST',
+const sendJson = (method: string, body: unknown, signal?: AbortSignal): RequestInit => ({
+  method,
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
   signal,
 });
+
+const postJson = (body: unknown, signal: AbortSignal): RequestInit => sendJson('POST', body, signal);
 
 /**
  * Lists a synced playlist's tracks with each track's state and release request.
@@ -151,5 +153,5 @@ export const startWait = async (body: StartWaitBody, accessCode: string, signal:
  * waiting.
  */
 export const cancelWait = async (trackKey: string, accessCode: string): Promise<void> => {
-  await sendLidarrApi(`/api/sync/waits/${encodeURIComponent(trackKey)}`, { method: 'DELETE' }, accessCode);
+  await sendLidarrApi('/api/sync/waits', sendJson('DELETE', { trackKey }), accessCode);
 };

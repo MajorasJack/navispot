@@ -9,9 +9,8 @@ import {
   submitRequests,
   tryDifferentDownload,
 } from './lidarr-client';
-import type { ListedWait } from './lidarr/wait-store';
 import { ACCESS_CODE_HEADER } from './types';
-import type { PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
+import type { ListedWait, PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
 
 const jsonResponse = (body: unknown, status: number = 200): Response =>
   new Response(JSON.stringify(body), { status });
@@ -173,16 +172,17 @@ describe('lidarr-client', () => {
     expect([url, init.method, JSON.parse(init.body)]).toEqual(['/api/sync/waits', 'POST', body]);
   });
 
-  it('deletes a wait by its URL-encoded track key', async () => {
+  it('deletes a wait by sending its track key unchanged in the body', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
 
-    await cancelWait('spotify:track:abc', 'secret-code');
+    await cancelWait('local:100%|it%27s|album', 'secret-code');
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect([url, init.method, init.headers[ACCESS_CODE_HEADER]]).toEqual([
-      '/api/sync/waits/spotify%3Atrack%3Aabc',
+    expect([url, init.method, init.headers[ACCESS_CODE_HEADER], JSON.parse(init.body)]).toEqual([
+      '/api/sync/waits',
       'DELETE',
       'secret-code',
+      { trackKey: 'local:100%|it%27s|album' },
     ]);
   });
 

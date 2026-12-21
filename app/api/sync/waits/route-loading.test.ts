@@ -34,7 +34,7 @@ describe('/api/sync/waits module loading', () => {
   it('loads the stores and node:sqlite only once a request is authorised', async () => {
     const moduleFactory = vi.fn((importOriginal: () => Promise<unknown>) => importOriginal());
     LAZY_MODULES.forEach((modulePath) => vi.doMock(modulePath, moduleFactory as never));
-    const [waitsRoute, waitRoute] = await Promise.all([import('./route'), import('./[trackKey]/route')]);
+    const waitsRoute = await import('./route');
     const loadsAfterImport = moduleFactory.mock.calls.length;
     authoriseSelfHostedRequest.mockResolvedValue(Response.json({ error: 'Access code required' }, { status: 401 }));
     await waitsRoute.GET(new Request('http://localhost/api/sync/waits'));
@@ -45,9 +45,13 @@ describe('/api/sync/waits module loading', () => {
         body: JSON.stringify({ spotifyPlaylistId: randomText('playlist'), position: 0, mode: 'single' }),
       })
     );
-    await waitRoute.DELETE(new Request('http://localhost/api/sync/waits/key', { method: 'DELETE' }), {
-      params: Promise.resolve({ trackKey: 'key' }),
-    });
+    await waitsRoute.DELETE(
+      new Request('http://localhost/api/sync/waits', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ trackKey: randomText('key') }),
+      })
+    );
     const loadsAfterRefusal = moduleFactory.mock.calls.length;
     const runtime = {
       config: { enabled: true, navidrome: { password: randomText('password') }, lidarr: null, accessCode: randomText('code') },

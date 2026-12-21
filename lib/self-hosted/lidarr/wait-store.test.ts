@@ -8,6 +8,7 @@ import {
   cancelWait,
   deferWait,
   findDueWaits,
+  findWait,
   findWaitTracks,
   isWaitExpired,
   listWaits,
@@ -201,6 +202,35 @@ describe('wait store', () => {
         ],
       }),
     ])
+  })
+
+  it('finds one wait with the tracks waiting on it', () => {
+    const waitingTrack = buildTrack()
+    const spotifyPlaylistId = savePlaylist([waitingTrack], ['not-found'])
+    startWait(database, buildTrack().trackKey, 'full-release', START)
+    startWait(database, waitingTrack.trackKey, 'single', START)
+
+    expect(findWait(database, waitingTrack.trackKey)).toEqual({
+      trackKey: waitingTrack.trackKey,
+      mode: 'single',
+      startedAt: START,
+      nextCheckAt: offset(START, HOUR_MS),
+      checks: 0,
+      lastError: null,
+      tracks: [
+        {
+          spotifyPlaylistId,
+          position: 0,
+          title: waitingTrack.title,
+          artists: waitingTrack.artists,
+          spotifyTrackId: waitingTrack.spotifyTrackId,
+        },
+      ],
+    })
+  })
+
+  it('finds no wait for a song that is not waiting', () => {
+    expect(findWait(database, buildTrack().trackKey)).toBeNull()
   })
 
   it('keeps a wait when its playlist is saved again', () => {

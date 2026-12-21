@@ -98,3 +98,22 @@ export interface ResolvedTrack {
    */
   errorKind?: 'temporary' | 'permanent' | 'not-missing';
 }
+
+export interface StoredWait {
+  trackKey: string;
+  mode: ReleaseMode;
+  startedAt: string;
+  nextCheckAt: string;
+  checks: number;
+  lastError: string | null;
+}
+
+export interface WaitTrackSummary {
+  spotifyPlaylistId: string;
+  position: number;
+  title: string;
+  artists: string[];
+  spotifyTrackId: string | null;
+}
+
+export type ListedWait = StoredWait & { tracks: WaitTrackSummary[] };

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cancelWait } from '@/lib/self-hosted/lidarr-client';
 import { listWaits, startWait } from '@/lib/self-hosted/lidarr/wait-store';
 import { openDatabase } from '@/lib/self-hosted/store/database';
 import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
@@ -11,7 +12,7 @@ const { authoriseSelfHostedRequest } = vi.hoisted(() => ({ authoriseSelfHostedRe
 
 vi.mock('@/lib/self-hosted/route-auth', () => ({ authoriseSelfHostedRequest }));
 
-const { GET, POST } = await import('./route');
+const { DELETE, GET, POST } = await import('./route');
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`;
 
@@ -31,6 +32,13 @@ const buildTrack = (): SnapshotTrack => ({
 const postWait = (body: unknown): Request =>
   new Request('http://localhost/api/sync/waits', {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+const deleteWait = (body: unknown): Request =>
+  new Request('http://localhost/api/sync/waits', {
+    method: 'DELETE',
     headers: { 'content-type': 'application/json' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
@@ -78,6 +86,7 @@ describe('/api/sync/waits', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     authoriseSelfHostedRequest.mockReset();
     database.close();
   });
@@ -88,18 +97,21 @@ describe('/api/sync/waits', () => {
 
     expect(await POST(postWait({}))).toBe(refusal);
     expect(await GET(getWaits())).toBe(refusal);
+    expect(await DELETE(deleteWait({}))).toBe(refusal);
   });
 
-  it('answers 409 to both methods when Lidarr is not configured', async () => {
+  it('answers 409 to every method when Lidarr is not configured', async () => {
     authorise(null);
 
     const responses = [
       await POST(postWait({ spotifyPlaylistId: randomText('playlist'), position: 0, mode: 'single' })),
       await GET(getWaits()),
+      await DELETE(deleteWait({ trackKey: randomText('key') })),
     ];
 
-    expect(responses.map(({ status }) => status)).toEqual([409, 409]);
+    expect(responses.map(({ status }) => status)).toEqual([409, 409, 409]);
     expect(await Promise.all(responses.map((response) => response.json()))).toEqual([
+      { error: 'Lidarr is not configured' },
       { error: 'Lidarr is not configured' },
       { error: 'Lidarr is not configured' },
     ]);
@@ -202,4 +214,48 @@ describe('/api/sync/waits', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).waits).toEqual([expect.objectContaining({ trackKey: track.trackKey, mode: 'single' })]);
   });
+
+  it('answers 400 to a cancel whose body is not JSON', async () => {
+    const response = await DELETE(deleteWait('{nope'));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Request body must be JSON' });
+  });
+
+  it('answers 400 to a cancel without a track key', async () => {
+    const response = await DELETE(deleteWait({ trackKey: '' }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'trackKey is required' });
+  });
+
+  it('answers 404 to a cancel for a song that is not waiting', async () => {
+    const response = await DELETE(deleteWait({ trackKey: randomText('key') }));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Wait not found' });
+  });
+
+  it('answers 204 to a cancel and removes only that wait', async () => {
+    const [cancelledKey, keptKey] = [randomText('key'), randomText('key')];
+    startWait(database, cancelledKey, 'single', SAVED_AT);
+    startWait(database, keptKey, 'single', SAVED_AT);
+
+    const response = await DELETE(deleteWait({ trackKey: cancelledKey }));
+
+    expect(response.status).toBe(204);
+    expect(listWaits(database).map(({ trackKey }) => trackKey)).toEqual([keptKey]);
+  });
+
+  it.each([`spotify:local:${randomText('artist')}:it%27s:100`, `local:${randomText('title')} 100%|${randomText('artist')}`])(
+    'cancels the wait for %j through the browser helper',
+    async (trackKey) => {
+      startWait(database, trackKey, 'single', SAVED_AT);
+      vi.stubGlobal('fetch', (url: string, init: RequestInit) => DELETE(new Request(new URL(url, 'http://localhost'), init)));
+
+      await cancelWait(trackKey, randomText('code'));
+
+      expect(listWaits(database)).toEqual([]);
+    }
+  );
 });

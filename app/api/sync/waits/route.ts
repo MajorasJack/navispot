@@ -1,4 +1,4 @@
-import { parseWaitBody } from '@/lib/self-hosted/lidarr/request-validation';
+import { parseCancelWaitBody, parseWaitBody } from '@/lib/self-hosted/lidarr/request-validation';
 import { readJsonBody } from '@/lib/self-hosted/request-body';
 import { authoriseSelfHostedRequest } from '@/lib/self-hosted/route-auth';
 import { nowTimestamp } from '@/lib/self-hosted/store/time';
@@ -49,7 +49,7 @@ export const POST = async (request: Request): Promise<Response> => {
   if (!parsedWait.ok) return Response.json({ error: parsedWait.error }, { status: 400 });
 
   const { spotifyPlaylistId, position, mode } = parsedWait;
-  const [{ loadPlaylistForReconcile }, { listWaits, startWait }] = await Promise.all([
+  const [{ loadPlaylistForReconcile }, { findWait, startWait }] = await Promise.all([
     import('@/lib/self-hosted/sync/playlist-store'),
     import('@/lib/self-hosted/lidarr/wait-store'),
   ]);
@@ -63,8 +63,31 @@ export const POST = async (request: Request): Promise<Response> => {
   }
 
   startWait(database, track.trackKey, mode, nowTimestamp());
-  return Response.json(
-    { wait: listWaits(database).find(({ trackKey }) => trackKey === track.trackKey) },
-    { status: 201 }
-  );
+  return Response.json({ wait: findWait(database, track.trackKey) }, { status: 201 });
+};
+
+/**
+ * Stops waiting for MusicBrainz to know a song, in every playlist it sits in. The track key comes in the JSON
+ * body exactly as stored, so keys holding `%` or `/` need no path encoding.
+ *
+ * Answers 204, 400 for a body that is not JSON or has no valid `trackKey`, 404 when the song is not waiting,
+ * and 409 when Lidarr is not configured. The store module is loaded only once the request is authorised.
+ */
+export const DELETE = async (request: Request): Promise<Response> => {
+  const authorised = await authoriseSelfHostedRequest(request);
+  if (authorised instanceof Response) return authorised;
+  if (!authorised.runtime.lidarr) return lidarrNotConfigured();
+
+  const parsedBody = await readJsonBody(request);
+  if (!parsedBody.ok) return Response.json({ error: 'Request body must be JSON' }, { status: 400 });
+
+  const parsedCancel = parseCancelWaitBody(parsedBody.body);
+  if (!parsedCancel.ok) return Response.json({ error: parsedCancel.error }, { status: 400 });
+
+  const { cancelWait } = await import('@/lib/self-hosted/lidarr/wait-store');
+  if (!cancelWait(authorised.database, parsedCancel.trackKey)) {
+    return Response.json({ error: 'Wait not found' }, { status: 404 });
+  }
+
+  return new Response(null, { status: 204 });
 };

@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest'
 import type { RequestItem } from '@/lib/self-hosted/sync/types'
 import {
   MAX_REQUEST_ITEMS,
+  MAX_TRACK_KEY_LENGTH,
   MAX_RESOLVE_POSITIONS,
+  parseCancelWaitBody,
   parseRequestBody,
   parseRequestId,
   parseResolveBody,
-  parseTrackKey,
   parseWaitBody,
 } from './request-validation'
 
@@ -149,14 +150,19 @@ describe('parseWaitBody', () => {
   })
 })
 
-describe('parseTrackKey', () => {
-  it('reads a URL-encoded track key', () => {
-    const trackKey = `spotify:track:${randomText('track')}`
-
-    expect(parseTrackKey(encodeURIComponent(trackKey))).toBe(trackKey)
+describe('parseCancelWaitBody', () => {
+  it.each(['spotify:track:%27', 'local:100%|artist|album|1000'])('keeps the track key %j exactly as given', (trackKey) => {
+    expect(parseCancelWaitBody({ trackKey, extra: true })).toEqual({ ok: true, trackKey })
   })
 
-  it.each(['', '%E0%A4%A'])('refuses %j', (value) => {
-    expect(parseTrackKey(value)).toBeNull()
+  it.each([{}, { trackKey: '' }, { trackKey: 3 }, null, []])('refuses %j', (body) => {
+    expect(parseCancelWaitBody(body)).toEqual({ ok: false, error: 'trackKey is required' })
+  })
+
+  it('refuses a track key over the length limit', () => {
+    expect(parseCancelWaitBody({ trackKey: 'k'.repeat(MAX_TRACK_KEY_LENGTH + 1) })).toEqual({
+      ok: false,
+      error: `trackKey must be at most ${MAX_TRACK_KEY_LENGTH} characters`,
+    })
   })
 })

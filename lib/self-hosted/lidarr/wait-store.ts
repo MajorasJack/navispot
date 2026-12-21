@@ -3,30 +3,19 @@ import type { DatabaseSync } from 'node:sqlite'
 import { runInTransaction } from '@/lib/self-hosted/store/database'
 import { after, toStoreTimestamp } from '@/lib/self-hosted/store/time'
 import { toStoredTrack, type StoredTrack, type TrackRow } from '@/lib/self-hosted/sync/playlist-store'
-import type { ReleaseMode, TrackState } from '@/lib/self-hosted/sync/types'
+import type {
+  ListedWait,
+  ReleaseMode,
+  StoredWait,
+  TrackState,
+  WaitTrackSummary,
+} from '@/lib/self-hosted/sync/types'
 
 export const WAIT_DELAYS_MS: readonly number[] = [3_600_000, 21_600_000, 86_400_000]
 
 export const WAIT_LIFETIME_MS = 30 * 86_400_000
 
-export interface StoredWait {
-  trackKey: string
-  mode: ReleaseMode
-  startedAt: string
-  nextCheckAt: string
-  checks: number
-  lastError: string | null
-}
-
-export interface WaitTrackSummary {
-  spotifyPlaylistId: string
-  position: number
-  title: string
-  artists: string[]
-  spotifyTrackId: string | null
-}
-
-export type ListedWait = StoredWait & { tracks: WaitTrackSummary[] }
+export type { ListedWait, StoredWait, WaitTrackSummary }
 
 interface WaitRow {
   track_key: string
@@ -156,6 +145,25 @@ export const findWaitTracks = (
     spotifyPlaylistId: row.spotify_playlist_id,
   }))
 
+const toWaitTrackSummary = ({
+  spotifyPlaylistId,
+  position,
+  title,
+  artists,
+  spotifyTrackId,
+}: StoredTrack & { spotifyPlaylistId: string }): WaitTrackSummary => ({
+  spotifyPlaylistId,
+  position,
+  title,
+  artists,
+  spotifyTrackId,
+})
+
+const toListedWait = (database: DatabaseSync, row: WaitRow): ListedWait => ({
+  ...toStoredWait(row),
+  tracks: findWaitTracks(database, row.track_key).map(toWaitTrackSummary),
+})
+
 /**
  * Lists every wait, earliest check first, with the playlist tracks still waiting on it.
  */
@@ -164,15 +172,15 @@ export const listWaits = (database: DatabaseSync): ListedWait[] =>
     database
       .prepare(`SELECT ${WAIT_COLUMNS} FROM musicbrainz_waits ORDER BY next_check_at, track_key`)
       .all() as unknown as WaitRow[]
-  ).map((row) => ({
-    ...toStoredWait(row),
-    tracks: findWaitTracks(database, row.track_key).map(
-      ({ spotifyPlaylistId, position, title, artists, spotifyTrackId }) => ({
-        spotifyPlaylistId,
-        position,
-        title,
-        artists,
-        spotifyTrackId,
-      }),
-    ),
-  }))
+  ).map((row) => toListedWait(database, row))
+
+/**
+ * Returns the wait for a song with the playlist tracks still waiting on it, or null when the song is not waiting.
+ */
+export const findWait = (database: DatabaseSync, trackKey: string): ListedWait | null => {
+  const row = database.prepare(`SELECT ${WAIT_COLUMNS} FROM musicbrainz_waits WHERE track_key = ?`).get(trackKey) as
+    | WaitRow
+    | undefined
+
+  return row ? toListedWait(database, row) : null
+}

@@ -17,6 +17,10 @@ export type WaitBodyParseResult =
   | { ok: true; spotifyPlaylistId: string; position: number; mode: ReleaseMode }
   | { ok: false; error: string }
 
+export type CancelWaitBodyParseResult = { ok: true; trackKey: string } | { ok: false; error: string }
+
+export const MAX_TRACK_KEY_LENGTH = 2000
+
 const RELEASE_MODES: readonly unknown[] = ['full-release', 'single'] satisfies ReleaseMode[]
 
 const REQUEST_ID_PATTERN = /^[1-9]\d*$/
@@ -141,12 +145,17 @@ export const parseWaitBody = (body: unknown): WaitBodyParseResult => {
 }
 
 /**
- * Reads a track key from a URL-encoded route segment, or returns null when it is empty or not valid encoding.
+ * Validates an untrusted body asking to stop waiting for MusicBrainz to know a song.
+ *
+ * Returns the track key exactly as given, or the first problem found as a message safe to return to the
+ * browser. The key is at most `MAX_TRACK_KEY_LENGTH` characters: it is longer than the other ids because a
+ * local file's key holds its title, artists and album.
  */
-export const parseTrackKey = (value: string): string | null => {
-  try {
-    return decodeURIComponent(value) || null
-  } catch {
-    return null
+export const parseCancelWaitBody = (body: unknown): CancelWaitBodyParseResult => {
+  if (!isRecord(body) || !isNonEmptyString(body.trackKey)) return { ok: false, error: 'trackKey is required' }
+  if (body.trackKey.length > MAX_TRACK_KEY_LENGTH) {
+    return { ok: false, error: `trackKey must be at most ${MAX_TRACK_KEY_LENGTH} characters` }
   }
+
+  return { ok: true, trackKey: body.trackKey }
 }
