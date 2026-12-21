@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { runInTransaction } from '@/lib/self-hosted/store/database'
 import { toStoreTimestamp } from '@/lib/self-hosted/store/time'
 import type {
+  AttentionRequest,
   ReleaseMode,
   ReleaseRequestState,
   ReleaseRequestSummary,
@@ -299,6 +300,46 @@ export const findRequest = (database: DatabaseSync, id: number): StoredRequest |
 
   return row === undefined ? null : toStoredRequest(row)
 }
+
+interface LinkedTrackRow {
+  spotify_playlist_id: string
+  spotify_track_id: string
+  track_key: string
+}
+
+const selectLinkedTracks = (database: DatabaseSync, requestId: number): LinkedTrackRow[] =>
+  database
+    .prepare(
+      `SELECT spotify_playlist_id, spotify_track_id, track_key FROM playlist_tracks
+       WHERE release_request_id = ?
+       ORDER BY spotify_playlist_id, position`,
+    )
+    .all(requestId) as unknown as LinkedTrackRow[]
+
+const toAttentionRequest = (database: DatabaseSync, request: StoredRequest): Omit<AttentionRequest, 'actions'> => {
+  const linkedTracks = selectLinkedTracks(database, request.id)
+  return {
+    id: request.id,
+    albumTitle: request.albumTitle,
+    artistName: request.artistName,
+    attentionReason: request.attentionReason,
+    lastError: request.lastError,
+    spotifyPlaylistIds: [...new Set(linkedTracks.map((track) => track.spotify_playlist_id))],
+    spotifyTrackId:
+      linkedTracks.find((track) => track.spotify_track_id !== track.track_key)?.spotify_track_id ?? null,
+  }
+}
+
+/**
+ * Lists every request in `needs-attention`, oldest first, with the playlists of its linked tracks and the
+ * first linked track that has a Spotify id, or null when none has.
+ */
+export const listAttentionRequests = (database: DatabaseSync): Omit<AttentionRequest, 'actions'>[] =>
+  (
+    database
+      .prepare(`SELECT ${REQUEST_COLUMNS} FROM release_requests WHERE state = 'needs-attention' ORDER BY id`)
+      .all() as unknown as RequestRow[]
+  ).map((row) => toAttentionRequest(database, toStoredRequest(row)))
 
 /**
  * Returns up to `limit` requests due a check at `now`, earliest first. Requests that are in the

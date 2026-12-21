@@ -1,6 +1,6 @@
 import 'server-only'
 import { after, toStoreTimestamp } from '@/lib/self-hosted/store/time'
-import type { ReleaseRequestState } from '@/lib/self-hosted/sync/types'
+import type { AttentionAction, ReleaseRequestState } from '@/lib/self-hosted/sync/types'
 import type { LidarrClient, LidarrHistoryEvent, LidarrQueueItem } from './client'
 import type { RequestChanges, StoredRequest } from './request-store'
 import { isAlbumComplete, isTransientLidarrError, type StartOutcome } from './start-request'
@@ -23,7 +23,7 @@ export interface LidarrSnapshot {
 
 type AdvancedChanges = RequestChanges & { state: ReleaseRequestState }
 
-export type AttentionAction = 'different-download' | 'import-by-hand' | 'add-to-musicbrainz'
+export type { AttentionAction }
 
 const ADVANCED_STATES = new Set<ReleaseRequestState>(['searching', 'downloading', 'importing', 'needs-attention'])
 

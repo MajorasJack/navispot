@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SelectedPlaylistsPanel, type SelectedPlaylist } from './SelectedPlaylistsPanel';
 import type { ServerSyncAvailability } from '@/components/SelfHosted/useServerSync';
-import type { SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
+import type { AttentionRequest, NeedsYouSummary, SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import type { LidarrCheck } from '@/lib/self-hosted/types';
 
 vi.mock('@/components/SelfHosted/LidarrReviewDialog', () => ({
@@ -85,11 +85,29 @@ const renderPanel = (rows: SelectedPlaylist[], serverSync: ServerSyncAvailabilit
     />,
   );
 
+const NO_NEEDS_YOU: NeedsYouSummary = { waits: [], requests: [] };
+
+const answerBy =
+  (playlists: SyncedPlaylistSummary[], needsYou: NeedsYouSummary = NO_NEEDS_YOU) =>
+  async (url: string): Promise<Response> =>
+    new Response(JSON.stringify(url === '/api/sync/attention' ? needsYou : { playlists }), { status: 200 });
+
+const attentionRequest = (spotifyPlaylistIds: string[]): AttentionRequest => ({
+  id: Math.floor(Math.random() * 10_000) + 1,
+  albumTitle: `Album ${Math.random().toString(36).slice(2)}`,
+  artistName: 'Artist',
+  attentionReason: 'Has missing tracks',
+  actions: ['different-download', 'import-by-hand'],
+  lastError: null,
+  spotifyPlaylistIds,
+  spotifyTrackId: 'track-a',
+});
+
 describe('SelectedPlaylistsPanel Lidarr entry point', () => {
   const fetchMock = vi.fn();
 
   beforeEach(() => {
-    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ playlists: [] }), { status: 200 }));
+    fetchMock.mockImplementation(answerBy([]));
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -130,7 +148,7 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
   });
 
   it('uses the server\'s not-found count for a playlist it synced outside this export', async () => {
-    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ playlists: [syncedSummary(4)] }), { status: 200 }));
+    fetchMock.mockImplementation(answerBy([syncedSummary(4)]));
 
     renderPanel([exportedRow({ isServerExport: undefined, unmatched: 0, status: 'pending', progress: 0 })], selfHosted(authorisedLidarr));
 
@@ -171,5 +189,31 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm review' }));
 
     expect(screen.queryByRole('button', { name: /missing songs? in Lidarr/ })).toBeNull();
+  });
+
+  it('shows a badge with how many entries need the user on the playlist row', async () => {
+    fetchMock.mockImplementation(answerBy([], { waits: [], requests: [attentionRequest(['playlist-1']), attentionRequest(['playlist-1'])] }));
+
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+    expect((await screen.findByText('need you')).parentElement?.textContent).toBe('2 need you');
+  });
+
+  it('lists what needs the user for the selected playlists', async () => {
+    const request = attentionRequest(['playlist-1']);
+    fetchMock.mockImplementation(answerBy([], { waits: [], requests: [request] }));
+
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+    expect((await screen.findByRole('region', { name: 'Needs you' })).textContent).toContain(request.albumTitle);
+  });
+
+  it('shows no Needs you list when nothing needs the user for the selected playlists', async () => {
+    fetchMock.mockImplementation(answerBy([], { waits: [], requests: [attentionRequest(['playlist-2'])] }));
+
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/sync/attention', expect.anything()));
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
   });
 });

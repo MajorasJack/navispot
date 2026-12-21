@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   cancelWait,
+  fetchNeedsYou,
   fetchPlaylistTracks,
   fetchWaits,
   resolveMissing,
@@ -161,6 +162,31 @@ describe('lidarr-client', () => {
     expect(waits).toEqual([listedWait]);
     const [url, init] = fetchMock.mock.calls[0];
     expect([url, init.method, init.headers[ACCESS_CODE_HEADER]]).toEqual(['/api/sync/waits', 'GET', 'secret-code']);
+  });
+
+  it('fetches what needs the user with the access code', async () => {
+    const summary = {
+      waits: [listedWait],
+      requests: [
+        {
+          id: 7,
+          albumTitle: 'Album A',
+          artistName: 'Artist A',
+          attentionReason: 'Has missing tracks',
+          actions: ['different-download', 'import-by-hand'],
+          lastError: null,
+          spotifyPlaylistIds: ['playlist-1'],
+          spotifyTrackId: 'abc',
+        },
+      ],
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse(summary));
+
+    const needsYou = await fetchNeedsYou('secret-code', signal);
+
+    expect(needsYou).toEqual(summary);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([url, init.method, init.headers[ACCESS_CODE_HEADER]]).toEqual(['/api/sync/attention', 'GET', 'secret-code']);
   });
 
   it('posts a song to wait for and returns the wait', async () => {

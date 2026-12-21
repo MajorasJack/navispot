@@ -10,6 +10,7 @@ import {
   findDueRequests,
   findRequest,
   findRequestSummary,
+  listAttentionRequests,
   listRequests,
   markRequestTracks,
   retryRequest,
@@ -334,6 +335,132 @@ describe('request store', () => {
       setRequestState(attentionId, 'needs-attention')
 
       expect(listRequests(database).map(({ id }) => id)).toEqual([attentionId, waitingId])
+    })
+  })
+
+  describe('listAttentionRequests', () => {
+    const holdForUser = (requestId: number, attentionReason: string, lastError: string | null = null): void => {
+      updateRequest(
+        database,
+        requestId,
+        { state: 'needs-attention', queueItemId: Math.floor(Math.random() * 10_000) + 1, attentionReason, lastError },
+        NOW,
+      )
+    }
+
+    const readSpotifyTrackId = (spotifyPlaylistId: string, position: number): string =>
+      (
+        database
+          .prepare('SELECT spotify_track_id FROM playlist_tracks WHERE spotify_playlist_id = ? AND position = ?')
+          .get(spotifyPlaylistId, position) as { spotify_track_id: string }
+      ).spotify_track_id
+
+    it('lists only the requests that need attention', () => {
+      const attentionId = createSingleRequest()
+      const searchingId = createSingleRequest()
+      createSingleRequest()
+      holdForUser(attentionId, randomText('reason'))
+      setRequestState(searchingId, 'searching')
+
+      expect(listAttentionRequests(database).map(({ id }) => id)).toEqual([attentionId])
+    })
+
+    it('lists the album, artist, reason and last error of a request', () => {
+      const spotifyPlaylistId = savePlaylist(['not-found'])
+      const item = buildItem(0)
+      const [requestId] = createRequests(database, spotifyPlaylistId, [item], NOW).requestIds
+      const attentionReason = randomText('reason')
+      const lastError = randomText('error')
+      holdForUser(requestId, attentionReason, lastError)
+
+      expect(listAttentionRequests(database)).toEqual([
+        {
+          id: requestId,
+          albumTitle: item.albumTitle,
+          artistName: item.artistName,
+          attentionReason,
+          lastError,
+          spotifyPlaylistIds: [spotifyPlaylistId],
+          spotifyTrackId: readSpotifyTrackId(spotifyPlaylistId, 0),
+        },
+      ])
+    })
+
+    it('lists every playlist with a track linked to the request once', () => {
+      const firstPlaylistId = savePlaylist(['not-found', 'not-found'])
+      const secondPlaylistId = savePlaylist(['not-found'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(
+        database,
+        firstPlaylistId,
+        [buildItem(0, { foreignAlbumId }), buildItem(1, { foreignAlbumId })],
+        NOW,
+      ).requestIds
+      createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], NOW)
+      holdForUser(requestId, randomText('reason'))
+
+      expect(listAttentionRequests(database)[0].spotifyPlaylistIds.toSorted()).toEqual(
+        [firstPlaylistId, secondPlaylistId].toSorted(),
+      )
+    })
+
+    it('gives the first linked track that has a Spotify id', () => {
+      const spotifyPlaylistId = randomText('playlist')
+      const localTrack = { ...buildTrack(), spotifyTrackId: null, trackKey: `local:${randomText('local')}` }
+      saveSnapshot(
+        database,
+        {
+          spotifyPlaylistId,
+          name: randomText('name'),
+          spotifySnapshotId: randomText('snapshot'),
+          isPublic: false,
+          tracks: [localTrack, buildTrack()],
+        },
+        SAVED_AT,
+      )
+      recordTrackOutcomes(
+        database,
+        spotifyPlaylistId,
+        SAVED_AT,
+        [0, 1].map((position) => ({ position, state: 'not-found', navidromeSongId: null })),
+        MATCHED_AT,
+      )
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(
+        database,
+        spotifyPlaylistId,
+        [buildItem(0, { foreignAlbumId }), buildItem(1, { foreignAlbumId })],
+        NOW,
+      ).requestIds
+      holdForUser(requestId, randomText('reason'))
+
+      expect(listAttentionRequests(database)[0].spotifyTrackId).toBe(readSpotifyTrackId(spotifyPlaylistId, 1))
+    })
+
+    it('gives no Spotify track when no linked track has a Spotify id', () => {
+      const spotifyPlaylistId = randomText('playlist')
+      saveSnapshot(
+        database,
+        {
+          spotifyPlaylistId,
+          name: randomText('name'),
+          spotifySnapshotId: randomText('snapshot'),
+          isPublic: false,
+          tracks: [{ ...buildTrack(), spotifyTrackId: null, trackKey: `local:${randomText('local')}` }],
+        },
+        SAVED_AT,
+      )
+      recordTrackOutcomes(
+        database,
+        spotifyPlaylistId,
+        SAVED_AT,
+        [{ position: 0, state: 'not-found', navidromeSongId: null }],
+        MATCHED_AT,
+      )
+      const [requestId] = createRequests(database, spotifyPlaylistId, [buildItem(0)], NOW).requestIds
+      holdForUser(requestId, randomText('reason'))
+
+      expect(listAttentionRequests(database)[0].spotifyTrackId).toBeNull()
     })
   })
 

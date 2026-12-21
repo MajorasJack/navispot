@@ -2,6 +2,7 @@ import { readServerError, SyncRequestError } from '@/lib/self-hosted/sync-client
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
 import type {
   ListedWait,
+  NeedsYouSummary,
   PlaylistTrackSummary,
   ReleaseMode,
   ReleaseRequestSummary,
@@ -155,3 +156,13 @@ export const startWait = async (body: StartWaitBody, accessCode: string, signal:
 export const cancelWait = async (trackKey: string, accessCode: string): Promise<void> => {
   await sendLidarrApi('/api/sync/waits', sendJson('DELETE', { trackKey }), accessCode);
 };
+
+/**
+ * Lists what needs the user: songs waiting for MusicBrainz, and release requests whose download Lidarr will not
+ * import, with the actions each offers.
+ *
+ * Rejects with an error holding the server's message on a non-2xx answer, such as 409 when Lidarr is not
+ * configured.
+ */
+export const fetchNeedsYou = async (accessCode: string, signal: AbortSignal): Promise<NeedsYouSummary> =>
+  requestLidarrApi<NeedsYouSummary>('/api/sync/attention', { method: 'GET', signal }, accessCode);

@@ -10,10 +10,11 @@ import type {
   TrackState,
   WaitTrackSummary,
 } from '@/lib/self-hosted/sync/types'
+import { WAIT_LIFETIME_MS } from '@/lib/self-hosted/sync/types'
 
 export const WAIT_DELAYS_MS: readonly number[] = [3_600_000, 21_600_000, 86_400_000]
 
-export const WAIT_LIFETIME_MS = 30 * 86_400_000
+export { WAIT_LIFETIME_MS }
 
 export type { ListedWait, StoredWait, WaitTrackSummary }
 

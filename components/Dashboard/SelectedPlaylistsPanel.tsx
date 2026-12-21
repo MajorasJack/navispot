@@ -2,7 +2,9 @@
 
 import { useCallback, useState } from "react"
 import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
+import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
 import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
+import { useNeedsYou } from "@/components/SelfHosted/useNeedsYou"
 import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
 
 export interface SelectedPlaylist {
@@ -66,6 +68,7 @@ export function SelectedPlaylistsPanel({
   const [reviewedPlaylist, setReviewedPlaylist] = useState<SelectedPlaylist | null>(null)
   const canFindMissingSongs = isLidarrAuthorised(serverSync) && !isExporting
   const syncedNotFoundCounts = useSyncedNotFoundCounts(canFindMissingSongs, serverSync?.accessCode ?? "")
+  const needsYou = useNeedsYou(isLidarrAuthorised(serverSync), serverSync?.accessCode ?? "")
   const [requestedPlaylistIds, setRequestedPlaylistIds] = useState<ReadonlySet<string>>(new Set())
   const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
   const markReviewedPlaylistRequested = useCallback(
@@ -150,10 +153,18 @@ export function SelectedPlaylistsPanel({
                   />
                 </td>
                 <td
-                  className="px-4 py-3 text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate max-w-[200px]"
+                  className="px-4 py-3 text-sm font-medium text-zinc-900 dark:text-zinc-100 max-w-[200px]"
                   title={playlist.name}
                 >
-                  {playlist.name}
+                  <span className="flex items-center gap-2">
+                    <span className="truncate">{playlist.name}</span>
+                    {needsYou.countFor(playlist.id) > 0 && (
+                      <span className="shrink-0 inline-flex min-w-5 justify-center rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                        {needsYou.countFor(playlist.id)}
+                        <span className="sr-only"> need you</span>
+                      </span>
+                    )}
+                  </span>
                 </td>
                 <td className="px-4 py-3">
                   <span
@@ -209,6 +220,16 @@ export function SelectedPlaylistsPanel({
           </tbody>
         </table>
       </div>
+      {serverSync && (
+        <NeedsYouList
+          waits={needsYou.waits}
+          requests={needsYou.requests}
+          spotifyPlaylistIds={selectedPlaylists.map((playlist) => playlist.id)}
+          accessCode={serverSync.accessCode}
+          {...selfHostedUrls(serverSync)}
+          onChanged={needsYou.refresh}
+        />
+      )}
       {reviewedPlaylist && serverSync && (
         <LidarrReviewDialog
           spotifyPlaylistId={reviewedPlaylist.id}

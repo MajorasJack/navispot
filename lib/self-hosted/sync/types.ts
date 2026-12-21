@@ -121,3 +121,29 @@ export interface WaitTrackSummary {
 }
 
 export type ListedWait = StoredWait & { tracks: WaitTrackSummary[] };
+
+/** How long a song waits for MusicBrainz before it goes back to not found: 30 days. */
+export const WAIT_LIFETIME_MS = 30 * 86_400_000;
+
+/** What the user can do about a download Lidarr will not import. */
+export type AttentionAction = 'different-download' | 'import-by-hand' | 'add-to-musicbrainz';
+
+/** A release request in `needs-attention`, with the playlists of its linked tracks. */
+export interface AttentionRequest {
+  id: number;
+  albumTitle: string;
+  artistName: string;
+  /** Lidarr's message for the download it will not import. */
+  attentionReason: string | null;
+  actions: AttentionAction[];
+  /** The error of the last action the user ran on it, if it failed. */
+  lastError: string | null;
+  spotifyPlaylistIds: string[];
+  /** The first linked track with a Spotify id, for the Harmony link; null when no linked track has one. */
+  spotifyTrackId: string | null;
+}
+
+export interface NeedsYouSummary {
+  waits: ListedWait[];
+  requests: AttentionRequest[];
+}
