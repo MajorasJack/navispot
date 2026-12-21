@@ -5,7 +5,7 @@ import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import { openDatabase } from '@/lib/self-hosted/store/database'
 import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseRequestState, TrackState } from '@/lib/self-hosted/sync/types'
-import { RETRY_DELAYS_MS } from './advance-request'
+import { RETRY_DELAYS_MS, TRANSIENT_RETRY_MS } from './advance-request'
 import { stopRequest, tryDifferentDownload } from './attention-actions'
 import type { LidarrClient } from './client'
 import { createFakeLidarr, type FakeLidarr } from './fake-lidarr'
@@ -54,9 +54,12 @@ describe('attention actions', () => {
     )
   }
 
-  const advanceToNextCheck = (): void => {
-    currentTime = (database.prepare('SELECT next_check_at FROM release_requests WHERE id = ?').get(requestId) as { next_check_at: string })
+  const readNextCheckAt = (): string =>
+    (database.prepare('SELECT next_check_at FROM release_requests WHERE id = ?').get(requestId) as { next_check_at: string })
       .next_check_at
+
+  const advanceToNextCheck = (): void => {
+    currentTime = readNextCheckAt()
   }
 
   const albumId = (): number => lidarr.albumIdOf(foreignAlbumId) as number
@@ -167,33 +170,90 @@ describe('attention actions', () => {
     })
 
     it.each<LidarrErrorKind>(['bad-response', 'unreachable'])(
-      'keeps the request needing attention with the error when the search fails with %s',
+      'fails the attempt with the error when the search fails with %s',
       async (kind) => {
         const message = randomText('search failed')
         lidarr.fail('searchAlbum', new LidarrError(kind, message))
-        const { attempts, attention_reason } = readRequest()
+        const { attempts } = readRequest()
 
         const result = await tryAgain()
 
         expect(result).toEqual({ ok: false, status: 502, error: message })
         expect(readRequest()).toEqual({
-          state: 'needs-attention',
+          state: 'failed',
           attempts: attempts + 1,
           last_error: message,
           queue_item_id: null,
-          attention_reason,
+          attention_reason: null,
         })
       },
     )
 
-    it('keeps the request needing attention when Lidarr no longer finds the release', async () => {
+    it('schedules the retry after the delay for the attempt when the search fails', async () => {
+      lidarr.fail('searchAlbum', new LidarrError('bad-response', randomText('search failed')))
+      const { attempts } = readRequest()
+
+      await tryAgain()
+
+      expect(readNextCheckAt()).toBe(new Date(Date.parse(currentTime) + RETRY_DELAYS_MS[attempts]).toISOString())
+    })
+
+    it('fails without giving up at the retry limit when the search fails', async () => {
+      database.prepare('UPDATE release_requests SET attempts = ? WHERE id = ?').run(RETRY_DELAYS_MS.length, requestId)
+      lidarr.fail('searchAlbum', new LidarrError('bad-response', randomText('search failed')))
+
+      await tryAgain()
+
+      expect({ state: readRequest().state, nextCheckAt: readNextCheckAt() }).toEqual({
+        state: 'failed',
+        nextCheckAt: new Date(Date.parse(currentTime) + TRANSIENT_RETRY_MS).toISOString(),
+      })
+    })
+
+    it('lets the next tick retry a failed search without counting a second attempt', async () => {
+      lidarr.fail('searchAlbum', new LidarrError('bad-response', randomText('search failed')))
+      const { attempts } = readRequest()
+      await tryAgain()
+      lidarr.recover('searchAlbum')
+      advanceToNextCheck()
+
+      await runTick()
+
+      expect(readRequest()).toMatchObject({ state: 'searching', attempts: attempts + 1 })
+    })
+
+    it('fails the attempt when Lidarr no longer finds the release', async () => {
       const result = await tryAgain({ ...lidarr.client, lookupAlbums: async () => [] })
 
       expect(result).toEqual({ ok: false, status: 502, error: 'Lidarr could not find this release' })
-      expect(readRequest().state).toBe('needs-attention')
+      expect(readRequest().state).toBe('failed')
     })
 
-    it('redacts secrets from the stored and returned error', async () => {
+    it('fails the attempt without giving up when adding the artist would clash with another', async () => {
+      const artistName = randomText('artist')
+      const clashingClient: LidarrClient = {
+        ...lidarr.client,
+        lookupAlbums: async () => [
+          {
+            title: randomText('title'),
+            foreignAlbumId,
+            albumType: 'Album',
+            monitored: false,
+            artist: { artistName, foreignArtistId: randomText('new-artist') },
+          },
+        ],
+        listArtists: async () => [{ id: 1, artistName, foreignArtistId: randomText('library-artist') }],
+      }
+
+      const result = await tryAgain(clashingClient)
+
+      expect({ result, state: readRequest().state }).toEqual({
+        result: { ok: false, status: 502, error: expect.stringContaining(artistName) },
+        state: 'failed',
+      })
+    })
+
+    it('redacts secrets from the stored and returned search error', async () => {
       lidarr.fail('searchAlbum', new LidarrError('bad-response', `rejected ${API_KEY}`))
 
       const result = await tryAgain()
@@ -204,7 +264,24 @@ describe('attention actions', () => {
       })
     })
 
-    it('answers 409 when the download was already removed by a failed attempt', async () => {
+    it('redacts secrets from the returned delete error', async () => {
+      lidarr.fail('removeQueueItem', new LidarrError('bad-response', `refused ${API_KEY}`, 500))
+
+      const result = await tryAgain()
+
+      expect(result).toEqual({ ok: false, status: 502, error: 'refused [redacted]' })
+    })
+
+    it('answers 409 when the request has no stored download', async () => {
+      database.prepare('UPDATE release_requests SET queue_item_id = NULL WHERE id = ?').run(requestId)
+
+      const result = await tryAgain()
+
+      expect(result).toEqual({ ok: false, status: 409, error: 'There is no download to remove' })
+      expect(lidarr.calls).toEqual([])
+    })
+
+    it('answers 409 for a second press after the search failed', async () => {
       lidarr.fail('searchAlbum', new LidarrError('bad-response', randomText('search failed')))
       await tryAgain()
       lidarr.recover('searchAlbum')
@@ -212,7 +289,7 @@ describe('attention actions', () => {
 
       const result = await tryAgain()
 
-      expect(result).toEqual({ ok: false, status: 409, error: 'There is no download to remove' })
+      expect(result).toEqual({ ok: false, status: 409, error: 'Only a request that needs attention can try a different download' })
       expect(lidarr.calls).toEqual([])
     })
 

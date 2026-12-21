@@ -2,7 +2,8 @@ import 'server-only'
 import type { DatabaseSync } from 'node:sqlite'
 import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import { redactSecrets } from '@/lib/self-hosted/redact'
-import { startChanges } from './advance-request'
+import { after } from '@/lib/self-hosted/store/time'
+import { RETRY_DELAYS_MS, startChanges, TRANSIENT_RETRY_MS } from './advance-request'
 import type { LidarrClient } from './client'
 import {
   findRequest,
@@ -42,8 +43,9 @@ type SearchResult = { changes: RequestChanges; error: null } | { changes: Partia
 
 /**
  * Starts the request again after its download was removed. A started search or a release already held
- * takes the usual start changes; anything else keeps the request needing attention with the error and
- * without the removed record. Both count one attempt.
+ * takes the usual start changes; anything else fails the attempt with the error, without the removed
+ * record or the attention details, and is retried after the matching entry of `RETRY_DELAYS_MS`, or after
+ * `TRANSIENT_RETRY_MS` past the retry limit. Both count one attempt and neither gives up.
  */
 const searchAgain = async (
   lidarr: LidarrClient,
@@ -54,18 +56,28 @@ const searchAgain = async (
   secrets: readonly string[],
 ): Promise<SearchResult> => {
   const attempts = request.attempts + 1
-  const held = (message: string): SearchResult => {
+  const failed = (message: string): SearchResult => {
     const error = redactSecrets(message, secrets)
-    return { changes: { attempts, queueItemId: null, lastError: error }, error }
+    return {
+      changes: {
+        state: 'failed',
+        attempts,
+        lastError: error,
+        queueItemId: null,
+        attentionReason: null,
+        nextCheckAt: after(now, RETRY_DELAYS_MS[request.attempts] ?? TRANSIENT_RETRY_MS),
+      },
+      error,
+    }
   }
 
   try {
     const outcome = await startRequest(lidarr, request, preferences, signal)
     return outcome.kind === 'searching' || outcome.kind === 'in-library'
       ? { changes: { ...startChanges(request, outcome, now), attempts }, error: null }
-      : held(outcome.message)
+      : failed(outcome.message)
   } catch (error) {
-    return held(describeError(error))
+    return failed(describeError(error))
   }
 }
 
@@ -73,16 +85,18 @@ const searchAgain = async (
  * Tries a different download for a request that needs attention: removes its held queue record from
  * Lidarr, which blocklists that release, then starts NaviSpot's own verified search for the album.
  *
- * Counts one attempt, even past the retry limit, and never gives up because of it. On success the request
+ * Counts one attempt, even past the retry limit, and never writes `gave-up` itself. On success the request
  * is searching (or in the library) and its attention details are cleared. When the delete fails nothing
- * changes; when the delete succeeds but the search does not, the request keeps needing attention, without
- * the removed record, with the error stored. Every error is redacted with `secrets`.
+ * changes. When the delete succeeds but the search does not, the request becomes `failed` with the error,
+ * without the removed record or the attention details, and the request tick retries it on its usual path;
+ * past the retry limit that automatic retry may still give up through the tick. Every error is redacted
+ * with `secrets`.
  *
  * The change is written only while the request still has the state and attempts read at the start, so a
  * request tick running at the same time is never overwritten.
  *
- * Answers 404 for an unknown request, 409 for one that does not need attention, has no record to remove or
- * changed meanwhile, and 502 with the error when Lidarr fails.
+ * Answers 404 for an unknown request, 409 for one that does not need attention, has no stored queue record
+ * to remove or changed meanwhile, and 502 with the error when Lidarr fails.
  */
 export const tryDifferentDownload = async (
   database: DatabaseSync,
