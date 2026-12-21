@@ -1,6 +1,12 @@
 import { readServerError, SyncRequestError } from '@/lib/self-hosted/sync-client';
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
-import type { PlaylistTrackSummary, ReleaseMode, RequestItem, ResolvedTrack } from '@/lib/self-hosted/sync/types';
+import type {
+  PlaylistTrackSummary,
+  ReleaseMode,
+  ReleaseRequestSummary,
+  RequestItem,
+  ResolvedTrack,
+} from '@/lib/self-hosted/sync/types';
 
 export interface ResolveMissingBody {
   spotifyPlaylistId: string;
@@ -80,3 +86,31 @@ export const submitRequests = async (
   signal: AbortSignal,
 ): Promise<SubmittedRequests> =>
   requestLidarrApi<SubmittedRequests>('/api/sync/requests', postJson(body, signal), accessCode);
+
+const postRequestAction = async (requestId: number, action: string, accessCode: string): Promise<ReleaseRequestSummary> =>
+  (
+    await requestLidarrApi<{ request: ReleaseRequestSummary }>(
+      `/api/sync/requests/${requestId}/${action}`,
+      { method: 'POST' },
+      accessCode,
+    )
+  ).request;
+
+/**
+ * Asks the server to try a different download for a request that needs attention: Lidarr drops and
+ * blocklists the download it will not import, and the album is searched for again.
+ *
+ * Resolves with the updated request. Rejects with an error holding the server's message on a non-2xx
+ * answer, such as 409 for a request that no longer needs attention or 502 when Lidarr fails.
+ */
+export const tryDifferentDownload = (requestId: number, accessCode: string): Promise<ReleaseRequestSummary> =>
+  postRequestAction(requestId, 'different-download', accessCode);
+
+/**
+ * Asks the server to stop a request that needs attention: it gives up and its songs become unavailable.
+ *
+ * Resolves with the updated request. Rejects with an error holding the server's message on a non-2xx
+ * answer, such as 409 for a request that no longer needs attention.
+ */
+export const stopRequest = (requestId: number, accessCode: string): Promise<ReleaseRequestSummary> =>
+  postRequestAction(requestId, 'stop', accessCode);

@@ -8,6 +8,7 @@ const { authoriseSelfHostedRequest } = vi.hoisted(() => ({ authoriseSelfHostedRe
 vi.mock('@/lib/self-hosted/route-auth', () => ({ authoriseSelfHostedRequest }));
 
 const LAZY_MODULES = [
+  '@/lib/self-hosted/lidarr/attention-actions',
   '@/lib/self-hosted/lidarr/request-store',
   '@/lib/self-hosted/sync/playlist-store',
   '@/lib/self-hosted/store/database',
@@ -22,8 +23,8 @@ const requestsRequest = (): Request =>
     body: JSON.stringify({ spotifyPlaylistId: randomText('playlist'), items: [] }),
   });
 
-const retryRequest = (id: string): [Request, { params: Promise<{ id: string }> }] => [
-  new Request(`http://localhost/api/sync/requests/${id}/retry`, { method: 'POST' }),
+const actionRequest = (id: string, action: string): [Request, { params: Promise<{ id: string }> }] => [
+  new Request(`http://localhost/api/sync/requests/${id}/${action}`, { method: 'POST' }),
   { params: Promise.resolve({ id }) },
 ];
 
@@ -46,12 +47,19 @@ describe('/api/sync/requests module loading', () => {
   it('loads the stores and node:sqlite only once a request is authorised', async () => {
     const moduleFactory = vi.fn((importOriginal: () => Promise<unknown>) => importOriginal());
     LAZY_MODULES.forEach((modulePath) => vi.doMock(modulePath, moduleFactory as never));
-    const [requestsRoute, retryRoute] = await Promise.all([import('./route'), import('./[id]/retry/route')]);
+    const [requestsRoute, retryRoute, differentDownloadRoute, stopRoute] = await Promise.all([
+      import('./route'),
+      import('./[id]/retry/route'),
+      import('./[id]/different-download/route'),
+      import('./[id]/stop/route'),
+    ]);
     const loadsAfterImport = moduleFactory.mock.calls.length;
     authoriseSelfHostedRequest.mockResolvedValue(Response.json({ error: 'Access code required' }, { status: 401 }));
     await requestsRoute.POST(requestsRequest());
     await requestsRoute.GET(new Request('http://localhost/api/sync/requests'));
-    await retryRoute.POST(...retryRequest('1'));
+    await retryRoute.POST(...actionRequest('1', 'retry'));
+    await differentDownloadRoute.POST(...actionRequest('1', 'different-download'));
+    await stopRoute.POST(...actionRequest('1', 'stop'));
     const loadsAfterRefusal = moduleFactory.mock.calls.length;
     const runtime = {
       config: { enabled: true, navidrome: { password: randomText('password') }, lidarr: null, accessCode: randomText('code') },

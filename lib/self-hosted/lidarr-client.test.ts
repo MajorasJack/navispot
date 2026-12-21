@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fetchPlaylistTracks, resolveMissing, submitRequests } from './lidarr-client';
+import { fetchPlaylistTracks, resolveMissing, stopRequest, submitRequests, tryDifferentDownload } from './lidarr-client';
 import { ACCESS_CODE_HEADER } from './types';
-import type { PlaylistTrackSummary, RequestItem, ResolvedTrack } from './sync/types';
+import type { PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
 
 const jsonResponse = (body: unknown, status: number = 200): Response =>
   new Response(JSON.stringify(body), { status });
@@ -30,6 +30,21 @@ const requestItem: RequestItem = {
   albumTitle: 'Album A',
   artistName: 'Artist A',
   mode: 'full-release',
+};
+
+const requestSummary: ReleaseRequestSummary = {
+  id: 7,
+  foreignAlbumId: 'album-a',
+  albumTitle: 'Album A',
+  artistName: 'Artist A',
+  mode: 'full-release',
+  state: 'searching',
+  attempts: 2,
+  lastSearchAt: '2026-12-18T10:00:00.000Z',
+  nextCheckAt: '2026-12-18T10:01:00.000Z',
+  lastError: null,
+  trackCount: 1,
+  playlistCount: 1,
 };
 
 describe('lidarr-client', () => {
@@ -90,6 +105,25 @@ describe('lidarr-client', () => {
 
     await expect(submitRequests({ spotifyPlaylistId: 'playlist-1', items: [requestItem] }, 'secret-code', signal))
       .rejects.toThrow('Lidarr is not configured');
+  });
+
+  it.each([
+    { action: tryDifferentDownload, path: 'different-download' },
+    { action: stopRequest, path: 'stop' },
+  ])('posts the $path action with the access code and returns the request', async ({ action, path }) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ request: requestSummary }));
+
+    const request = await action(7, 'secret-code');
+
+    expect(request).toEqual(requestSummary);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([url, init.method, init.headers[ACCESS_CODE_HEADER]]).toEqual([`/api/sync/requests/7/${path}`, 'POST', 'secret-code']);
+  });
+
+  it('throws the server\'s error when Lidarr fails to try a different download', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Lidarr could not find this release' }, 502));
+
+    await expect(tryDifferentDownload(7, 'secret-code')).rejects.toThrow('Lidarr could not find this release');
   });
 
   it('throws a status message when the error body is not JSON', async () => {

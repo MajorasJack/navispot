@@ -8,6 +8,8 @@ import {
   countActiveSearches,
   createRequests,
   findDueRequests,
+  findRequest,
+  findRequestSummary,
   listRequests,
   markRequestTracks,
   retryRequest,
@@ -332,6 +334,39 @@ describe('request store', () => {
       setRequestState(attentionId, 'needs-attention')
 
       expect(listRequests(database).map(({ id }) => id)).toEqual([attentionId, waitingId])
+    })
+  })
+
+  describe('findRequest', () => {
+    it('returns the stored request with its attention details', () => {
+      const requestId = createSingleRequest()
+      const queueItemId = Math.floor(Math.random() * 10_000) + 1
+      const attentionReason = randomText('reason')
+      updateRequest(database, requestId, { state: 'needs-attention', queueItemId, attentionReason }, NOW)
+
+      expect(findRequest(database, requestId)).toMatchObject({
+        id: requestId,
+        state: 'needs-attention',
+        queueItemId,
+        attentionReason,
+      })
+    })
+
+    it('returns null for an unknown id', () => {
+      expect(findRequest(database, Math.floor(Math.random() * 10_000) + 1)).toBeNull()
+    })
+  })
+
+  describe('findRequestSummary', () => {
+    it('returns the request as listed', () => {
+      const requestId = createSingleRequest()
+      createSingleRequest()
+
+      expect(findRequestSummary(database, requestId)).toEqual(listRequests(database).find(({ id }) => id === requestId))
+    })
+
+    it('returns null for an unknown id', () => {
+      expect(findRequestSummary(database, Math.floor(Math.random() * 10_000) + 1)).toBeNull()
     })
   })
 

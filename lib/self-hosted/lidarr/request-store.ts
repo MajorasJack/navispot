@@ -255,6 +255,13 @@ export const createRequests = (
   })
 }
 
+const SUMMARY_SELECT = `SELECT request.id, request.foreign_album_id, request.album_title, request.artist_name, request.mode,
+     request.state, request.attempts, request.last_search_at, request.next_check_at, request.last_error,
+     COUNT(track.position) AS track_count,
+     COUNT(DISTINCT track.spotify_playlist_id) AS playlist_count
+   FROM release_requests AS request
+   LEFT JOIN playlist_tracks AS track ON track.release_request_id = request.id`
+
 /**
  * Lists every release request with how many tracks and playlists want it: active requests
  * (searching, downloading, importing, needing attention, queued or failed) first, then by next
@@ -264,17 +271,34 @@ export const listRequests = (database: DatabaseSync): ReleaseRequestSummary[] =>
   (
     database
       .prepare(
-        `SELECT request.id, request.foreign_album_id, request.album_title, request.artist_name, request.mode,
-           request.state, request.attempts, request.last_search_at, request.next_check_at, request.last_error,
-           COUNT(track.position) AS track_count,
-           COUNT(DISTINCT track.spotify_playlist_id) AS playlist_count
-         FROM release_requests AS request
-         LEFT JOIN playlist_tracks AS track ON track.release_request_id = request.id
+        `${SUMMARY_SELECT}
          GROUP BY request.id
          ORDER BY request.state NOT IN (${quotedList(ACTIVE_STATES)}), request.next_check_at, request.id`,
       )
       .all() as unknown as SummaryRow[]
   ).map(toSummary)
+
+/**
+ * Returns one release request as `listRequests` lists it, or null when there is no request with that id.
+ */
+export const findRequestSummary = (database: DatabaseSync, id: number): ReleaseRequestSummary | null => {
+  const row = database.prepare(`${SUMMARY_SELECT} WHERE request.id = ? GROUP BY request.id`).get(id) as
+    | SummaryRow
+    | undefined
+
+  return row === undefined ? null : toSummary(row)
+}
+
+/**
+ * Returns the stored request with that id, or null when there is none.
+ */
+export const findRequest = (database: DatabaseSync, id: number): StoredRequest | null => {
+  const row = database.prepare(`SELECT ${REQUEST_COLUMNS} FROM release_requests WHERE id = ?`).get(id) as
+    | RequestRow
+    | undefined
+
+  return row === undefined ? null : toStoredRequest(row)
+}
 
 /**
  * Returns up to `limit` requests due a check at `now`, earliest first. Requests that are in the
