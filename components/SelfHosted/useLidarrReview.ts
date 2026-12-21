@@ -10,6 +10,9 @@ import type { SpotifyClient } from "@/lib/spotify/client"
 /** How many positions to resolve per request: small enough that progress moves every few songs. */
 export const RESOLVE_BATCH_SIZE = 5
 
+/** How long the review waits after looking up every song before trying the busy ones again by itself. */
+export const AUTO_RETRY_DELAY_MS = 3000
+
 /** The most items the server accepts in one requests submission. */
 export const REQUEST_BATCH_SIZE = 200
 
@@ -68,6 +71,8 @@ export interface LidarrReview {
   isSubmitting: boolean
   isSwitching: boolean
   isRetrying: boolean
+  /** True from when the review schedules its one automatic retry of the busy songs until that retry ends. */
+  isRetryingAutomatically: boolean
   tickedCount: number
   toggleRow: (foreignAlbumId: string) => void
   switchMode: (foreignAlbumId: string, mode: ReleaseMode) => Promise<void>
@@ -123,7 +128,10 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * one row per release (`foreignAlbumId`), ticked unless the release is already downloaded or blocked (its
  * `blockedReason` says why it cannot be requested, and it cannot be ticked). Songs whose lookup failed
  * temporarily, as MusicBrainz or Lidarr was busy, are listed in `busy`, and `retryBusy` resolves just those
- * again in their current mode and merges the results; other songs with no release are listed in `notFound`, or
+ * again in their current mode and merges the results. When the first look-up leaves songs busy, the review
+ * waits `AUTO_RETRY_DELAY_MS` and runs `retryBusy` once by itself, with `isRetryingAutomatically` set from the
+ * wait until that retry ends; pressing `retryBusy` during the wait replaces the automatic retry, and unmounting
+ * cancels it. Other songs with no release are listed in `notFound`, or
  * in `waiting` when the server is already waiting for MusicBrainz to know them. A release Lidarr has downloaded
  * and is waiting to import is `waitingForImport`, and, like a blocked one, cannot be ticked.
  * `addToMusicBrainz` sends the already opened `tab` to the Harmony page for the song's Spotify album and starts
@@ -148,14 +156,27 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [isRetrying, setIsRetrying] = useState<boolean>(false)
+  const [isRetryingAutomatically, setIsRetryingAutomatically] = useState<boolean>(false)
   const [waitingTrackKeys, setWaitingTrackKeys] = useState<ReadonlySet<string>>(new Set())
   const [albumlessPositions, setAlbumlessPositions] = useState<ReadonlySet<number>>(new Set())
   const [updatingWaitPositions, setUpdatingWaitPositions] = useState<ReadonlySet<number>>(new Set())
   const controllerRef = useRef<AbortController>(new AbortController())
+  const autoRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const resolveBusyAgainRef = useRef<() => Promise<void>>(async (): Promise<void> => undefined)
 
   useEffect(() => {
     const controller = new AbortController()
     controllerRef.current = controller
+
+    const scheduleAutoRetry = (): void => {
+      setIsRetryingAutomatically(true)
+      autoRetryTimerRef.current = setTimeout(() => {
+        autoRetryTimerRef.current = null
+        void resolveBusyAgainRef.current().finally(() => {
+          if (!controller.signal.aborted) setIsRetryingAutomatically(false)
+        })
+      }, AUTO_RETRY_DELAY_MS)
+    }
 
     const load = async (): Promise<void> => {
       try {
@@ -176,11 +197,14 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         setProgress({ done: 0, total: missingTracks.length })
         setPhase("resolving")
 
+        let resolvedSoFar: ReadonlyMap<number, ResolvedTrack> = new Map()
         for (const positions of chunk(missingTracks.map((track) => track.position), RESOLVE_BATCH_SIZE)) {
           const resolved = await resolveMissing({ spotifyPlaylistId, positions, mode: "full-release" }, accessCode, controller.signal)
+          resolvedSoFar = withResults(resolvedSoFar, resolved)
           setResults((current) => withResults(current, resolved))
           setProgress((current) => ({ ...current, done: current.done + positions.length }))
         }
+        if ([...resolvedSoFar.values()].some(isTemporaryFailure)) scheduleAutoRetry()
       } catch (loadError) {
         if (controller.signal.aborted) return
         setError(describeError(loadError))
@@ -189,7 +213,11 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     }
 
     void load()
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (autoRetryTimerRef.current !== null) clearTimeout(autoRetryTimerRef.current)
+      autoRetryTimerRef.current = null
+    }
   }, [spotifyPlaylistId, accessCode])
 
   const songFor = useCallback(
@@ -270,7 +298,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     [rows],
   )
 
-  const retryBusy = useCallback(async (): Promise<void> => {
+  const resolveBusyAgain = useCallback(async (): Promise<void> => {
     const { signal } = controllerRef.current
     const positionsByMode = busy.reduce(
       (grouped, { position }) => grouped.set(modeOf(modes, position), [...(grouped.get(modeOf(modes, position)) ?? []), position]),
@@ -292,6 +320,19 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
       if (!signal.aborted) setIsRetrying(false)
     }
   }, [busy, modes, spotifyPlaylistId, accessCode])
+
+  useEffect(() => {
+    resolveBusyAgainRef.current = resolveBusyAgain
+  }, [resolveBusyAgain])
+
+  const retryBusy = useCallback(async (): Promise<void> => {
+    if (autoRetryTimerRef.current !== null) {
+      clearTimeout(autoRetryTimerRef.current)
+      autoRetryTimerRef.current = null
+      setIsRetryingAutomatically(false)
+    }
+    await resolveBusyAgain()
+  }, [resolveBusyAgain])
 
   const switchMode = useCallback(
     async (foreignAlbumId: string, mode: ReleaseMode): Promise<void> => {
@@ -430,6 +471,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     isSubmitting,
     isSwitching: switchingAlbumIds.size > 0,
     isRetrying,
+    isRetryingAutomatically,
     tickedCount: rows.filter((row) => row.isTicked).length,
     toggleRow,
     switchMode,

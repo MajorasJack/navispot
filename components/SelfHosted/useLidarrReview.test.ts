@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi, type Mock } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useLidarrReview, type HarmonyTab } from './useLidarrReview';
 import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
@@ -450,5 +450,142 @@ describe('useLidarrReview', () => {
 
     expect(resolveMock.mock.calls[0][2].aborted).toBe(true);
     expect(result.current.error).toBeNull();
+  });
+
+  describe('trying busy songs again by itself', () => {
+    const settle = async (): Promise<void> => {
+      for (let round = 0; round < 10; round += 1) await act(() => vi.advanceTimersByTimeAsync(0));
+    };
+
+    const passTime = async (milliseconds: number): Promise<void> => {
+      await act(() => vi.advanceTimersByTimeAsync(milliseconds));
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('tries the busy songs again 3 seconds after the review is looked up', async () => {
+      resolveMock.mockResolvedValueOnce([busyOn(0), notFoundOn(1)]).mockResolvedValueOnce([resolvedOn(0, 'retried-album')]);
+      renderReview();
+      await settle();
+      await passTime(2999);
+      const callsBeforeThreeSeconds = resolveMock.mock.calls.length;
+
+      await passTime(1);
+
+      expect({ callsBeforeThreeSeconds, retried: resolveMock.mock.calls[1]?.[0] }).toEqual({
+        callsBeforeThreeSeconds: 1,
+        retried: { spotifyPlaylistId: 'playlist-1', positions: [0], mode: 'full-release' },
+      });
+    });
+
+    it('shows the releases the automatic retry finds', async () => {
+      resolveMock.mockResolvedValueOnce([busyOn(0), notFoundOn(1)]).mockResolvedValueOnce([resolvedOn(0, 'retried-album')]);
+      const { result } = renderReview();
+      await settle();
+
+      await passTime(3000);
+      await settle();
+
+      expect({ rows: result.current.rows.map((row) => row.foreignAlbumId), busy: result.current.busy }).toEqual({ rows: ['retried-album'], busy: [] });
+    });
+
+    it('says it is trying the busy songs again while it waits and while it retries', async () => {
+      resolveMock.mockResolvedValueOnce([busyOn(0), notFoundOn(1)]).mockReturnValueOnce(new Promise(() => {}));
+      const { result } = renderReview();
+      await settle();
+      const whileWaiting = result.current.isRetryingAutomatically;
+
+      await passTime(3000);
+
+      expect({ whileWaiting, whileRetrying: result.current.isRetryingAutomatically }).toEqual({ whileWaiting: true, whileRetrying: true });
+    });
+
+    it('does not try again when no song was busy', async () => {
+      resolveMock.mockResolvedValue([notFoundOn(0), notFoundOn(1)]);
+      const { result } = renderReview();
+      await settle();
+
+      await passTime(10_000);
+
+      expect({ calls: resolveMock.mock.calls.length, isRetryingAutomatically: result.current.isRetryingAutomatically }).toEqual({
+        calls: 1,
+        isRetryingAutomatically: false,
+      });
+    });
+
+    it('tries again by itself only once', async () => {
+      resolveMock.mockResolvedValue([busyOn(0), busyOn(1)]);
+      renderReview();
+      await settle();
+
+      await passTime(3000);
+      await settle();
+      await passTime(30_000);
+
+      expect(resolveMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps songs still busy after the automatic retry in the busy list', async () => {
+      resolveMock.mockResolvedValueOnce([busyOn(0), notFoundOn(1)]).mockResolvedValueOnce([busyOn(0)]);
+      const { result } = renderReview();
+      await settle();
+
+      await passTime(3000);
+      await settle();
+
+      expect({ busy: result.current.busy.map((song) => song.position), isRetryingAutomatically: result.current.isRetryingAutomatically }).toEqual({
+        busy: [0],
+        isRetryingAutomatically: false,
+      });
+    });
+
+    it('does not try again once the review is closed', async () => {
+      resolveMock.mockResolvedValue([busyOn(0), notFoundOn(1)]);
+      const { unmount } = renderReview();
+      await settle();
+
+      unmount();
+      await passTime(10_000);
+
+      expect(resolveMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not try again by itself after the user pressed Try again during the pause', async () => {
+      resolveMock.mockResolvedValue([busyOn(0), notFoundOn(1)]);
+      const { result } = renderReview();
+      await settle();
+      await passTime(1000);
+
+      await act(() => result.current.retryBusy());
+      await passTime(10_000);
+
+      expect({ calls: resolveMock.mock.calls.length, isRetryingAutomatically: result.current.isRetryingAutomatically }).toEqual({
+        calls: 2,
+        isRetryingAutomatically: false,
+      });
+    });
+
+    it('tries again by itself only once when a row switches mode during the pause', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
+      resolveMock.mockImplementation(async ({ positions, mode }) =>
+        positions.map((position) => (position === 0 ? busyOn(0) : resolvedOn(1, `album-${mode}`))),
+      );
+      const { result } = renderReview();
+      await settle();
+      await passTime(1000);
+
+      await act(() => result.current.switchMode('album-full-release', 'single'));
+      await passTime(10_000);
+      await settle();
+
+      expect(resolveMock.mock.calls.filter(([body]) => body.positions.includes(0))).toHaveLength(2);
+    });
   });
 });

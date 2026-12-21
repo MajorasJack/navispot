@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { LidarrReviewDialog } from './LidarrReviewDialog';
 import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
 import type { ListedWait, PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
@@ -132,6 +132,7 @@ describe('LidarrReviewDialog', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -425,5 +426,31 @@ describe('LidarrReviewDialog', () => {
       checked: false,
       disabled: true,
     });
+  });
+
+  it('says it is trying the busy songs again while it waits to', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([busy(0)]);
+
+    renderDialog();
+
+    expect(await screen.findByText('Some lookups were busy — trying them again…')).toBeTruthy();
+  });
+
+  it('shows Try again for songs still busy after trying them again by itself', async () => {
+    vi.useFakeTimers();
+    fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+    resolveMock.mockResolvedValue([busy(0)]);
+    renderDialog();
+    for (let round = 0; round < 10; round += 1) await act(() => vi.advanceTimersByTimeAsync(0));
+
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    for (let round = 0; round < 10; round += 1) await act(() => vi.advanceTimersByTimeAsync(0));
+
+    expect({
+      calls: resolveMock.mock.calls.length,
+      tryAgain: (screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled,
+      message: screen.queryByText('Some lookups were busy — trying them again…'),
+    }).toEqual({ calls: 2, tryAgain: false, message: null });
   });
 });

@@ -136,7 +136,8 @@ const UnresolvedList = ({ songs, renderAction }: UnresolvedListProps): React.JSX
 /**
  * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
  * confirm which to request. Nothing is requested until Confirm is pressed. Songs whose lookup failed because
- * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again. A release Lidarr has
+ * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again; the review also tries
+ * them again once by itself a few seconds after the look-up, saying so meanwhile. A release Lidarr has
  * downloaded and is waiting to import cannot be requested, and links to Lidarr's queue. A song not found gets
  * Add to MusicBrainz, which opens Harmony in a new tab and moves the song to Waiting for MusicBrainz, where Undo
  * puts it back.
@@ -268,6 +269,11 @@ export function LidarrReviewDialog({
                 />
               </div>
             </div>
+          )}
+          {review.isRetryingAutomatically && (
+            <p aria-live="polite" className="text-sm text-zinc-600 dark:text-zinc-400">
+              Some lookups were busy — trying them again…
+            </p>
           )}
           {review.error !== null && (
             <p
