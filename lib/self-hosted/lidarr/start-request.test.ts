@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
+import { forgetListedArtists, listArtistsShared } from './artist-list-cache'
 import type { AddTarget, LidarrAddOptions, LidarrClient } from './client'
 import type { StoredRequest } from './request-store'
 import { createFakeLidarr as createSimulatedLidarr } from './fake-lidarr'
@@ -139,6 +140,51 @@ const start = (lidarr: FakeLidarr, request = buildRequest(), preferences = noPre
   startRequest(lidarr.client, request, preferences, new AbortController().signal)
 
 describe('startRequest', () => {
+  afterEach(() => {
+    forgetListedArtists()
+  })
+
+  describe('with the shared artist list', () => {
+    it('reads the artist list live before adding a new artist even when the shared list is fresh', async () => {
+      const lidarr = createFakeLidarr()
+      await listArtistsShared(lidarr.client)
+
+      await start(lidarr)
+
+      expect(lidarr.client.listArtists).toHaveBeenCalledTimes(2)
+    })
+
+    it('forgets the shared artist list once it adds a new artist', async () => {
+      const lidarr = createFakeLidarr()
+      await listArtistsShared(lidarr.client)
+      await start(lidarr)
+
+      await listArtistsShared(lidarr.client)
+
+      expect(lidarr.client.listArtists).toHaveBeenCalledTimes(3)
+    })
+
+    it('forgets the shared artist list when adding a new artist fails', async () => {
+      const lidarr = createFakeLidarr({ failures: { addAlbum: new LidarrError('bad-response', 'status 500', 500) } })
+      await listArtistsShared(lidarr.client)
+      await start(lidarr)
+
+      await listArtistsShared(lidarr.client)
+
+      expect(lidarr.client.listArtists).toHaveBeenCalledTimes(3)
+    })
+
+    it('keeps the shared artist list when the artist is already in Lidarr', async () => {
+      const lidarr = createFakeLidarr({ lookup: [buildAlbum({ artist: { id: 9, artistName: 'Daft Punk', foreignArtistId: 'mb-artist' } })] })
+      await listArtistsShared(lidarr.client)
+      await start(lidarr)
+
+      await listArtistsShared(lidarr.client)
+
+      expect(lidarr.client.listArtists).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('with a new artist and album', () => {
     it('adds the album with the target chosen from the add options', async () => {
       const lidarr = createFakeLidarr()

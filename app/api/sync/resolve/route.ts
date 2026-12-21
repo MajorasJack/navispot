@@ -33,7 +33,8 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * song is no longer missing or not in the playlist, so the review drops it). A release Lidarr has downloaded and
  * is waiting to import, or failed to import, is `waitingForImport` and cannot be requested. The request's signal
  * reaches every Lidarr and MusicBrainz call, so a caller that goes away stops the work; it is answered 499. A busy
- * MusicBrainz is retried for ten seconds, not the usual thirty, before a song comes back busy. The store
+ * MusicBrainz is retried for ten seconds, not the usual thirty, before a song comes back busy. Lidarr's artist list,
+ * read for the name-clash check, is shared between resolves for two minutes so a review reads it once. The store
  * and resolver modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {
@@ -50,9 +51,10 @@ export const POST = async (request: Request): Promise<Response> => {
   if (!parsedRequest.ok) return Response.json({ error: parsedRequest.error }, { status: 400 });
 
   const { spotifyPlaylistId, positions, mode } = parsedRequest;
-  const [{ loadPlaylistForReconcile }, { resolveTracks }] = await Promise.all([
+  const [{ loadPlaylistForReconcile }, { resolveTracks }, { withSharedArtistList }] = await Promise.all([
     import('@/lib/self-hosted/sync/playlist-store'),
     import('@/lib/self-hosted/lidarr/resolve-tracks'),
+    import('@/lib/self-hosted/lidarr/artist-list-cache'),
   ]);
 
   const playlist = loadPlaylistForReconcile(database, spotifyPlaylistId);
@@ -66,7 +68,7 @@ export const POST = async (request: Request): Promise<Response> => {
   let resolvedTracks: ResolvedTrack[];
   try {
     resolvedTracks = await resolveTracks(
-      { lidarr: selfHostedRuntime.lidarr, retryBudgetMs: REVIEW_RETRY_BUDGET_MS },
+      { lidarr: withSharedArtistList(selfHostedRuntime.lidarr), retryBudgetMs: REVIEW_RETRY_BUDGET_MS },
       missingTracks,
       mode,
       request.signal

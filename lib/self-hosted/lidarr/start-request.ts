@@ -3,7 +3,8 @@ import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import { toStoreTimestamp } from '@/lib/self-hosted/store/time'
 import { chooseAddTarget } from './add-target'
 import { artistClashMessage, findArtistNameClash } from './artist-clash'
-import type { LidarrClient } from './client'
+import { forgetListedArtists } from './artist-list-cache'
+import type { AddTarget, LidarrClient } from './client'
 import type { StoredRequest } from './request-store'
 import { LidarrError, type LidarrAlbum } from './types'
 
@@ -63,6 +64,24 @@ export const isAlbumComplete = (album: LidarrAlbum): boolean =>
   album.statistics.trackCount > 0 &&
   album.statistics.trackFileCount >= album.statistics.trackCount
 
+/**
+ * Adds the album to Lidarr and, when that adds its artist, forgets the shared artist list so the review's
+ * name-clash check sees the new artist. The list is forgotten even when the add fails, as Lidarr may have
+ * added the artist before failing.
+ */
+const addAlbumForgettingNewArtists = async (
+  lidarr: LidarrClient,
+  album: LidarrAlbum,
+  target: AddTarget,
+  signal: AbortSignal,
+): Promise<LidarrAlbum> => {
+  try {
+    return await lidarr.addAlbum(album, target, signal)
+  } finally {
+    if (album.artist.id === undefined) forgetListedArtists()
+  }
+}
+
 const ensureInLibrary = async (
   lidarr: LidarrClient,
   album: LidarrAlbum,
@@ -89,7 +108,7 @@ const ensureInLibrary = async (
     throw new StartFailure(target.error)
   }
 
-  const created = await lidarr.addAlbum(album, target, signal)
+  const created = await addAlbumForgettingNewArtists(lidarr, album, target, signal)
   if (created.id === undefined) {
     throw new StartFailure('Lidarr did not return the added album')
   }

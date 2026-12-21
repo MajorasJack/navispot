@@ -265,6 +265,21 @@ describe('/api/sync/resolve', () => {
     expect(resolveSpy.mock.calls[0][3]).toBe(request.signal);
   });
 
+  it("reads Lidarr's artist list once for two resolves in a row", async () => {
+    const tracks = [buildTrack(), buildTrack()];
+    const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'not-found']);
+    const listArtists = vi.fn().mockResolvedValue([]);
+    lookupAlbums.mockImplementation((term: string) =>
+      Promise.resolve(tracks.filter(({ artists }) => term.includes(artists[0])).map(albumFor))
+    );
+    authorise({ lookupAlbums, listArtists });
+
+    await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release' }));
+    await POST(postResolve({ spotifyPlaylistId, positions: [1], mode: 'full-release' }));
+
+    expect(listArtists).toHaveBeenCalledTimes(1);
+  });
+
   it('gives up on a busy MusicBrainz after ten seconds', async () => {
     const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
     const resolveSpy = vi.spyOn(resolveTracksModule, 'resolveTracks').mockResolvedValue([]);
