@@ -85,6 +85,8 @@ export interface ResolvedTrack {
     year: number | null;
     inLidarr: boolean;
     complete: boolean;
+    /** Why the release cannot be requested, such as an artist name Lidarr already has for a different artist. */
+    blockedReason?: string;
   } | null;
   foundBy: 'isrc' | 'text' | null;
   fellBackToAlbum: boolean;

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import { resolveTracks } from './resolve-tracks'
-import { LidarrError, type LidarrAlbum } from './types'
+import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
 
@@ -248,5 +248,71 @@ describe('resolveTracks', () => {
     const [result] = await resolveTracks({ lidarr: { lookupAlbums }, lookupIsrcs: vi.fn() }, [track], 'full-release')
 
     expect(result.release?.foreignAlbumId).toBe(album.foreignAlbumId)
+  })
+
+  describe('artist name clashes', () => {
+    const namesakeOf = (album: LidarrAlbum): LidarrArtist => ({
+      id: Math.floor(Math.random() * 1000) + 1,
+      artistName: album.artist.artistName,
+      foreignArtistId: randomText('other-artist-id'),
+    })
+
+    it('marks a release as blocked when its new artist shares a name with a different library artist', async () => {
+      const track = buildTrack(0)
+      const album = albumFor(track)
+      const namesake = namesakeOf(album)
+      const listArtists = vi.fn().mockResolvedValue([namesake])
+
+      const [result] = await resolveTracks(
+        { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]), listArtists }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        [track],
+        'full-release',
+      )
+
+      expect(result.release?.blockedReason).toBe(
+        `Lidarr already has a different artist called "${namesake.artistName}"; adding another would block its imports`,
+      )
+    })
+
+    it('does not list the artists when every release has its artist in Lidarr', async () => {
+      const track = buildTrack(0)
+      const album = albumFor(track)
+      const listArtists = vi.fn().mockResolvedValue([namesakeOf(album)])
+      const inLibrary = { ...album, artist: { ...album.artist, id: Math.floor(Math.random() * 1000) + 1 } }
+
+      await resolveTracks(
+        { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([inLibrary]), listArtists }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        [track],
+        'full-release',
+      )
+
+      expect(listArtists).not.toHaveBeenCalled()
+    })
+
+    it('lists the artists once for several releases', async () => {
+      const tracks = [buildTrack(0), buildTrack(1)]
+      const albums = tracks.map((track) => albumFor(track))
+      const listArtists = vi.fn().mockResolvedValue([])
+      const lookupAlbums = vi.fn(async (term: string) => albums.filter(({ artist }) => term.includes(artist.artistName)))
+
+      await resolveTracks({ lidarr: { lookupAlbums, listArtists }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings }, tracks, 'full-release')
+
+      expect(listArtists).toHaveBeenCalledTimes(1)
+    })
+
+    it('still resolves the songs when the artists cannot be listed', async () => {
+      const track = buildTrack(0)
+      const album = albumFor(track)
+      const listArtists = vi.fn().mockRejectedValue(new LidarrError('bad-response', 'status 500', 500))
+
+      const [result] = await resolveTracks(
+        { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]), listArtists }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        [track],
+        'full-release',
+      )
+
+      expect(result.release).toMatchObject({ foreignAlbumId: album.foreignAlbumId })
+      expect(result.release?.blockedReason).toBeUndefined()
+    })
   })
 })

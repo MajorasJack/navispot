@@ -2,13 +2,14 @@ import 'server-only'
 import { lookupReleaseGroupsByIsrcs, searchReleaseGroupsByRecording } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseMode, ResolvedTrack } from '@/lib/self-hosted/sync/types'
+import { artistClashMessage, findArtistNameClash } from './artist-clash'
 import type { LidarrClient } from './client'
 import { prefetchIsrcLookup, resolveSong, type RecordingSearch } from './resolve'
 import { isAlbumComplete } from './start-request'
-import type { LidarrAlbum, LidarrAlbumLookup, ResolveResult, SongToResolve } from './types'
+import type { LidarrAlbum, LidarrAlbumLookup, LidarrArtist, ResolveResult, SongToResolve } from './types'
 
 export interface ResolveTracksDependencies {
-  lidarr: Pick<LidarrClient, 'lookupAlbums'>
+  lidarr: Pick<LidarrClient, 'lookupAlbums'> & Partial<Pick<LidarrClient, 'listArtists'>>
   lookupIsrcs?: typeof lookupReleaseGroupsByIsrcs
   searchRecordings?: RecordingSearch
 }
@@ -79,12 +80,38 @@ const mapWithConcurrency = async <Item, Result>(
   return results
 }
 
-const toResolvedTrack = (
-  { key, release, foundBy, fellBackToAlbum, error, errorKind }: ResolveResult,
+const addsNewArtist = ({ release }: ResolveResult, lookup: RememberingLookup): boolean =>
+  release !== null && lookup.albumFor(release.foreignAlbumId)?.artist.id === undefined
+
+/**
+ * Lists Lidarr's artists when any resolved release would add a new one, so name clashes can be shown before
+ * requesting. A failed listing gives none: the request itself checks again before adding.
+ */
+const listArtistsIfNeeded = async (
+  lidarr: ResolveTracksDependencies['lidarr'],
+  results: ResolveResult[],
   lookup: RememberingLookup,
+): Promise<LidarrArtist[]> =>
+  lidarr.listArtists && results.some((result) => addsNewArtist(result, lookup))
+    ? lidarr.listArtists().catch((): LidarrArtist[] => [])
+    : []
+
+const blockedReasonFor = (result: ResolveResult, lookup: RememberingLookup, artists: LidarrArtist[]): string | undefined => {
+  if (!result.release || !addsNewArtist(result, lookup)) return undefined
+  const clash = findArtistNameClash(artists, result.release)
+
+  return clash && artistClashMessage(clash.artistName)
+}
+
+const toResolvedTrack = (
+  result: ResolveResult,
+  lookup: RememberingLookup,
+  artists: LidarrArtist[],
 ): ResolvedTrack => {
+  const { key, release, foundBy, fellBackToAlbum, error, errorKind } = result
   const album = release ? lookup.albumFor(release.foreignAlbumId) : undefined
   const inLidarr = release?.lidarrAlbumId !== undefined
+  const blockedReason = blockedReasonFor(result, lookup, artists)
 
   return {
     position: Number(key),
@@ -96,6 +123,7 @@ const toResolvedTrack = (
       year: release.year ?? null,
       inLidarr,
       complete: inLidarr && album !== undefined && isAlbumComplete(album),
+      ...(blockedReason === undefined ? {} : { blockedReason }),
     },
     foundBy,
     fellBackToAlbum,
@@ -110,7 +138,8 @@ const toResolvedTrack = (
  * Each track is searched by its first artist, and by its ISRC through one batched MusicBrainz lookup before
  * falling back to a text search, and last by a MusicBrainz recording search for artists Lidarr's text search
  * has not indexed. Songs are resolved a few at a time and share Lidarr searches for the same
- * term. A song that fails carries its error without failing the others. Results keep the order of `tracks`.
+ * term. A song that fails carries its error without failing the others. A release that would add an artist
+ * whose name a different Lidarr artist already has carries a `blockedReason`. Results keep the order of `tracks`.
  */
 export const resolveTracks = async (
   {
@@ -125,7 +154,8 @@ export const resolveTracks = async (
   const lookup = rememberingLookup(lidarr)
   const dependencies = { lidarr: lookup, lookupIsrc: prefetchIsrcLookup(songs, lookupIsrcs), searchRecordings }
 
-  return mapWithConcurrency(songs, RESOLVE_CONCURRENCY, async (song) =>
-    toResolvedTrack(await resolveSong(song, dependencies), lookup),
-  )
+  const results = await mapWithConcurrency(songs, RESOLVE_CONCURRENCY, (song) => resolveSong(song, dependencies))
+  const artists = await listArtistsIfNeeded(lidarr, results, lookup)
+
+  return results.map((result) => toResolvedTrack(result, lookup, artists))
 }
