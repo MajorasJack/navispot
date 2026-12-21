@@ -17,7 +17,7 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
   foundBy: null,
   fellBackToAlbum: false,
   error,
-  errorKind: 'permanent',
+  errorKind: 'not-missing',
 });
 
 /**

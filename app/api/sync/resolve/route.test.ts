@@ -158,8 +158,8 @@ describe('/api/sync/resolve', () => {
     expect(await response.json()).toEqual({
       results: [
         expect.objectContaining({ position: 2, release: expect.objectContaining({ foreignAlbumId: unavailableAlbum.foreignAlbumId }), error: null }),
-        { position: 1, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'permanent' },
-        { position: 9, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not in this playlist', errorKind: 'permanent' },
+        { position: 1, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'not-missing' },
+        { position: 9, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not in this playlist', errorKind: 'not-missing' },
         expect.objectContaining({ position: 0, release: expect.objectContaining({ foreignAlbumId: notFoundAlbum.foreignAlbumId }), error: null }),
       ],
     });
@@ -176,7 +176,7 @@ describe('/api/sync/resolve', () => {
     const response = await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'single' }));
 
     expect(await response.json()).toEqual({
-      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'permanent' }],
+      results: [{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'not-missing' }],
     });
     expect(lookupAlbums).not.toHaveBeenCalled();
   });

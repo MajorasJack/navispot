@@ -69,8 +69,14 @@ const chunk = <T>(items: readonly T[], size: number): T[][] =>
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-const withResults = (current: ReadonlyMap<number, ResolvedTrack>, resolved: readonly ResolvedTrack[]): Map<number, ResolvedTrack> =>
-  new Map([...current, ...resolved.map((result): [number, ResolvedTrack] => [result.position, result])])
+const isNotMissing = (result: ResolvedTrack): boolean => result.errorKind === "not-missing"
+
+/** Merges resolved songs into the current results, dropping songs the server says are no longer missing. */
+const withResults = (current: ReadonlyMap<number, ResolvedTrack>, resolved: readonly ResolvedTrack[]): Map<number, ResolvedTrack> => {
+  const merged = new Map([...current, ...resolved.map((result): [number, ResolvedTrack] => [result.position, result])])
+  resolved.filter(isNotMissing).forEach(({ position }) => merged.delete(position))
+  return merged
+}
 
 const modeOf = (modes: ReadonlyMap<number, ReleaseMode>, position: number): ReleaseMode => modes.get(position) ?? "full-release"
 
@@ -86,6 +92,7 @@ const isTemporaryFailure = (result: ResolvedTrack): boolean => result.release ==
  * `blockedReason` says why it cannot be requested, and it cannot be ticked). Songs whose lookup failed
  * temporarily, as MusicBrainz or Lidarr was busy, are listed in `busy`, and `retryBusy` resolves just those
  * again in their current mode and merges the results; other songs with no release are listed in `notFound`.
+ * A song the server reports as no longer missing drops out of the review.
  * `switchMode` re-resolves one row's songs in the other mode and regroups
  * them; a song the new mode finds no release for keeps its current release and the reason is shown in `error`.
  * `submit` sends the ticked rows' songs and resolves with the request ids, or null on failure with the
@@ -228,8 +235,8 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode }: LidarrReviewO
           resolved.push(...(await resolveMissing({ spotifyPlaylistId, positions: batch, mode }, accessCode, signal)))
         }
         const found = resolved.filter((result) => result.release !== null)
-        const missed = resolved.filter((result) => result.release === null)
-        setResults((current) => withResults(current, found))
+        const missed = resolved.filter((result) => result.release === null && !isNotMissing(result))
+        setResults((current) => withResults(current, [...found, ...resolved.filter(isNotMissing)]))
         setModes((current) => new Map([...current, ...found.map((result): [number, ReleaseMode] => [result.position, mode])]))
         if (missed.length > 0) {
           setError(missed.map((result) => `${songFor(result.position).title}: ${result.error ?? "No release found"}`).join(". "))

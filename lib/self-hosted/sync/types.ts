@@ -91,6 +91,9 @@ export interface ResolvedTrack {
   foundBy: 'isrc' | 'text' | null;
   fellBackToAlbum: boolean;
   error: string | null;
-  /** Set with `error`: `temporary` when a busy or unreachable service is worth trying again soon. */
-  errorKind?: 'temporary' | 'permanent';
+  /**
+   * Set with `error`: `temporary` when a busy or unreachable service is worth trying again soon, and
+   * `not-missing` when the song is no longer missing or not in the playlist, so it has nothing to review.
+   */
+  errorKind?: 'temporary' | 'permanent' | 'not-missing';
 }

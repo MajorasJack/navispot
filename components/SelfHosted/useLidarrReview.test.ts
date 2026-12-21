@@ -190,6 +190,22 @@ describe('useLidarrReview', () => {
     expect(result.current.busy.map((song) => song.position)).toEqual([0]);
   });
 
+  it('drops a song from the review when trying again finds it is no longer missing', async () => {
+    fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
+    resolveMock
+      .mockResolvedValueOnce([busyOn(0), notFoundOn(1)])
+      .mockResolvedValueOnce([{ position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Song is not missing', errorKind: 'not-missing' }]);
+    const { result } = renderReview();
+    await waitFor(() => expect(result.current.phase).toBe('ready'));
+
+    await act(() => result.current.retryBusy());
+
+    expect({
+      busy: result.current.busy.map((song) => song.position),
+      notFound: result.current.notFound.map((song) => song.position),
+    }).toEqual({ busy: [], notFound: [1] });
+  });
+
   it('leaves a blocked release unticked with its reason and ignores toggling it', async () => {
     const blockedReason = `Lidarr already has a different artist called "${Math.random().toString(36).slice(2)}"`;
     fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
