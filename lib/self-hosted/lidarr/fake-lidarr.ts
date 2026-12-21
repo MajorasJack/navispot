@@ -22,9 +22,13 @@ export interface FakeLidarr {
   failSearch(albumId: number): void
   /** Makes Lidarr forget every command it was given, as it does after a while or a restart. */
   forgetCommands(): void
-  /** Moves the album's download out of the queue and records that it was handed to import. */
+  /** Puts another download for the album in the queue, as a grab by hand in Lidarr does. */
+  grabAgain(albumId: number): void
+  /** Marks the album's newest download as one Lidarr will not import, with the status message. */
+  failImport(albumId: number, message: string | null): void
+  /** Moves the album's downloads out of the queue and records that they were handed to import. */
   finishDownload(albumId: number): void
-  /** Moves the album's download out of the queue and records the failure. */
+  /** Moves the album's downloads out of the queue and records the failure. */
   failDownload(albumId: number, message: string | null): void
   /** Gives the album a file for every track and records the import. */
   importAlbum(albumId: number): void
@@ -48,7 +52,8 @@ const notFound = (): LidarrError =>
 
 /**
  * Creates an in-memory model of the parts of Lidarr NaviSpot drives: a catalogue to look releases
- * up in, a library to add them to, search commands, a download queue, history and imports. Time
+ * up in, a library to add them to, search commands, a download queue that can hold several
+ * downloads for an album, history and imports. Time
  * comes from `now`, so tests move the world forward with the same clock they give the request tick.
  * For tests only.
  */
@@ -93,6 +98,20 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
   const addEvent = (albumId: number, eventType: string, message: string | null = null): void => {
     history.push({ albumId, eventType, date: now(), message })
   }
+
+  const enqueue = (albumId: number): void => {
+    const id = nextId++
+    queue.set(id, { id, albumId, trackedDownloadState: 'downloading', statusMessage: null, added: now() })
+  }
+
+  const dequeueAlbum = (albumId: number): void => {
+    queue.forEach((item, id) => {
+      if (item.albumId === albumId) queue.delete(id)
+    })
+  }
+
+  const newestQueueItem = (albumId: number): LidarrQueueItem | undefined =>
+    [...queue.values()].filter((item) => item.albumId === albumId).at(-1)
 
   const setLatestCommandStatus = (albumId: number, status: LidarrCommandStatus): void => {
     const commandId = latestCommandByAlbum.get(albumId)
@@ -170,6 +189,13 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
       return [...queue.values()].map((item) => ({ ...item }))
     },
 
+    removeQueueItem: async (queueItemId): Promise<void> => {
+      record('removeQueueItem')
+      if (!queue.delete(queueItemId)) {
+        throw notFound()
+      }
+    },
+
     getHistorySince: async (since): Promise<LidarrHistoryEvent[]> => {
       record('getHistorySince')
       return history.filter(({ date }) => Date.parse(date) >= Date.parse(since)).map((event) => ({ ...event }))
@@ -197,18 +223,29 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
         requireAlbum(albumId).lastSearchTime = now()
       }
       if (ran && grabbed) {
-        queue.set(albumId, { albumId, trackedDownloadState: 'downloading', statusMessage: null })
+        enqueue(albumId)
         addEvent(albumId, 'grabbed')
+      }
+    },
+    grabAgain: (albumId): void => {
+      enqueue(albumId)
+      addEvent(albumId, 'grabbed')
+    },
+    failImport: (albumId, message): void => {
+      const item = newestQueueItem(albumId)
+      if (item) {
+        item.trackedDownloadState = 'importFailed'
+        item.statusMessage = message
       }
     },
     failSearch: (albumId): void => setLatestCommandStatus(albumId, 'failed'),
     forgetCommands: (): void => commands.clear(),
     finishDownload: (albumId): void => {
-      queue.delete(albumId)
+      dequeueAlbum(albumId)
       addEvent(albumId, 'downloadImported')
     },
     failDownload: (albumId, message): void => {
-      queue.delete(albumId)
+      dequeueAlbum(albumId)
       addEvent(albumId, 'downloadFailed', message)
     },
     importAlbum: (albumId): void => {

@@ -20,6 +20,8 @@ interface RequestRow {
   attempts: number
   next_check_at: string
   last_error: string | null
+  queue_item_id: number | null
+  attention_reason: string | null
 }
 
 describe('release request lifecycle against a fake Lidarr', () => {
@@ -36,7 +38,7 @@ describe('release request lifecycle against a fake Lidarr', () => {
 
   const readRequest = (): RequestRow =>
     database
-      .prepare('SELECT state, attempts, next_check_at, last_error FROM release_requests WHERE id = ?')
+      .prepare('SELECT state, attempts, next_check_at, last_error, queue_item_id, attention_reason FROM release_requests WHERE id = ?')
       .get(requestId) as unknown as RequestRow
 
   const readTrackState = (): TrackState =>
@@ -118,6 +120,16 @@ describe('release request lifecycle against a fake Lidarr', () => {
     return [importState, await runTick()]
   }
 
+  const newestQueueItemId = async (): Promise<number> =>
+    Math.max(...(await lidarr.client.getQueue()).filter((item) => item.albumId === albumId()).map(({ id }) => id))
+
+  const holdDownload = async (reason: string): Promise<ReleaseRequestState> => {
+    advanceBy(60_000)
+    lidarr.failImport(albumId(), reason)
+    advanceToNextCheck()
+    return runTick()
+  }
+
   it('follows a release from add through search, grab and import into the library', async () => {
     const states = [...(await searchAndGrab()), ...(await importDownload())]
 
@@ -177,5 +189,63 @@ describe('release request lifecycle against a fake Lidarr', () => {
     const states = [downloadingState, ...(await importDownload())]
 
     expect(states).toEqual(['downloading', 'importing', 'in-library'])
+  })
+
+  it('holds a download Lidarr will not import for the user without searching again', async () => {
+    await searchAndGrab()
+    const { attempts } = readRequest()
+    const reason = randomText('reason')
+
+    await holdDownload(reason)
+
+    expect([readRequest(), lidarr.calls.filter((call) => call === 'searchAlbum').length]).toEqual([
+      expect.objectContaining({ state: 'needs-attention', attempts, queue_item_id: await newestQueueItemId(), attention_reason: reason }),
+      1,
+    ])
+  })
+
+  it('moves a held download to the library once its album has every file', async () => {
+    await searchAndGrab()
+    await holdDownload(randomText('reason'))
+    lidarr.importAlbum(albumId())
+    advanceToNextCheck()
+
+    await runTick()
+
+    expect(readRequest()).toMatchObject({ state: 'in-library', queue_item_id: null, attention_reason: null })
+  })
+
+  it('retries a held download that leaves the queue without files', async () => {
+    await searchAndGrab()
+    await holdDownload(randomText('reason'))
+    await lidarr.client.removeQueueItem(await newestQueueItemId())
+    advanceToNextCheck()
+    const failedAt = currentTime
+
+    await runTick()
+
+    expect(readRequest()).toMatchObject({
+      state: 'failed',
+      attempts: 1,
+      next_check_at: new Date(Date.parse(failedAt) + RETRY_DELAYS_MS[0]).toISOString(),
+      queue_item_id: null,
+      attention_reason: null,
+    })
+  })
+
+  it('follows the newest download Lidarr will not import while the request is held', async () => {
+    await searchAndGrab()
+    await holdDownload(randomText('reason'))
+    advanceBy(60_000)
+    lidarr.grabAgain(albumId())
+    const reason = randomText('reason')
+
+    await holdDownload(reason)
+
+    expect(readRequest()).toMatchObject({
+      state: 'needs-attention',
+      queue_item_id: await newestQueueItemId(),
+      attention_reason: reason,
+    })
   })
 })

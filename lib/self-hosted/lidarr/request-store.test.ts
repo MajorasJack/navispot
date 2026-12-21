@@ -226,6 +226,19 @@ describe('request store', () => {
       expect(readRequest(requestId)).toEqual(before)
     })
 
+    it('leaves a reused request that needs attention unchanged', () => {
+      const firstPlaylistId = savePlaylist(['not-found'])
+      const secondPlaylistId = savePlaylist(['not-found'])
+      const foreignAlbumId = randomText('album')
+      const [requestId] = createRequests(database, firstPlaylistId, [buildItem(0, { foreignAlbumId })], NOW).requestIds
+      setRequestState(requestId, 'needs-attention', 1)
+      const before = readRequest(requestId)
+
+      createRequests(database, secondPlaylistId, [buildItem(0, { foreignAlbumId })], LATER)
+
+      expect(readRequest(requestId)).toEqual(before)
+    })
+
     it('does not link a matched track', () => {
       const spotifyPlaylistId = savePlaylist(['matched'])
 
@@ -311,6 +324,15 @@ describe('request store', () => {
 
       expect(listRequests(database).map(({ id }) => id)).toEqual([queuedId, searchingId, waitingId])
     })
+
+    it('lists a request that needs attention with the active requests', () => {
+      const waitingId = createSingleRequest('2026-12-02T08:00:00.000Z')
+      const attentionId = createSingleRequest('2026-12-03T08:00:00.000Z')
+      setRequestState(waitingId, 'in-library')
+      setRequestState(attentionId, 'needs-attention')
+
+      expect(listRequests(database).map(({ id }) => id)).toEqual([attentionId, waitingId])
+    })
   })
 
   describe('findDueRequests', () => {
@@ -320,6 +342,13 @@ describe('request store', () => {
       ;['in-library', 'gave-up', 'not-found'].forEach((state, index) => setRequestState(terminalIds[index], state))
 
       expect(findDueRequests(database, NOW, 10).map(({ id }) => id)).toEqual([queuedId])
+    })
+
+    it('includes a request that needs attention once it is due', () => {
+      const attentionId = createSingleRequest()
+      setRequestState(attentionId, 'needs-attention')
+
+      expect(findDueRequests(database, NOW, 10).map(({ id }) => id)).toEqual([attentionId])
     })
 
     it('leaves out requests not yet due', () => {
@@ -517,6 +546,16 @@ describe('request store', () => {
         last_error: null,
       })
       expect(readTrack(spotifyPlaylistId, 0)).toEqual({ state: 'wanted', release_request_id: requestId })
+    })
+
+    it('refuses a request that needs attention and changes nothing', () => {
+      const requestId = createSingleRequest()
+      setRequestState(requestId, 'needs-attention', 1)
+      const before = readRequest(requestId)
+
+      const retried = retryRequest(database, requestId, LATER)
+
+      expect({ retried, request: readRequest(requestId) }).toEqual({ retried: false, request: before })
     })
 
     it('refuses a request that is downloading and changes nothing', () => {

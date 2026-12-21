@@ -23,6 +23,14 @@ export interface LidarrSnapshot {
 
 type AdvancedChanges = RequestChanges & { state: ReleaseRequestState }
 
+export type AttentionAction = 'different-download' | 'import-by-hand' | 'add-to-musicbrainz'
+
+const ADVANCED_STATES = new Set<ReleaseRequestState>(['searching', 'downloading', 'importing', 'needs-attention'])
+
+const ZERO_DURATION_MESSAGE = 'Album duration is 0'
+
+const DEFAULT_ATTENTION_REASON = 'Lidarr downloaded the release but could not import it'
+
 const IMPORT_FAILED_STATES = new Set(['importFailed', 'importBlocked'])
 
 const OUTCOME_EVENTS = new Set([
@@ -36,6 +44,10 @@ const OUTCOME_EVENTS = new Set([
 const elapsedSince = (since: string | null, now: string): number =>
   since === null ? Number.POSITIVE_INFINITY : Date.parse(now) - Date.parse(since)
 
+/**
+ * The request's current values as changes, with the attention details cleared: only
+ * `needsAttention` sets them, so a request leaving `needs-attention` drops them.
+ */
 const currentChanges = (request: StoredRequest): RequestChanges => ({
   state: request.state,
   lidarrAlbumId: request.lidarrAlbumId,
@@ -46,8 +58,8 @@ const currentChanges = (request: StoredRequest): RequestChanges => ({
   lastSearchAt: request.lastSearchAt,
   nextCheckAt: request.nextCheckAt,
   lastError: request.lastError,
-  queueItemId: request.queueItemId,
-  attentionReason: request.attentionReason,
+  queueItemId: null,
+  attentionReason: null,
 })
 
 const recheck = (
@@ -121,12 +133,13 @@ export const startChanges = (request: StoredRequest, outcome: StartOutcome, now:
 
 /**
  * Returns the earliest time whose Lidarr history can still change the decision for a request, or null
- * when it was never searched: its last search, or for an importing request no earlier than an hour
- * before it started importing. The move to importing already saw every older event and none of them
+ * when it was never searched or needs attention, which is decided from the queue alone: its last
+ * search, or for an importing request no earlier than an hour before it started importing. The move to importing already saw every older event and none of them
  * can become the latest one, so leaving them out changes nothing. A downloading request keeps its
  * last search: the grab that led to the download can be older and still decides what follows.
  */
 export const historyWindowStart = (request: StoredRequest): string | null => {
+  if (request.state === 'needs-attention') return null
   if (request.lastSearchAt === null || request.state !== 'importing') return request.lastSearchAt
 
   const lookbackStart = Date.parse(request.stateChangedAt) - HISTORY_LOOKBACK_MS
@@ -155,10 +168,24 @@ const latestEvent = (events: LidarrHistoryEvent[]): LidarrHistoryEvent | undefin
 export const hasImportFailed = (queueItem: LidarrQueueItem): boolean =>
   IMPORT_FAILED_STATES.has(queueItem.trackedDownloadState)
 
-const importFailure = (queueItem: LidarrQueueItem | undefined): string | null =>
-  queueItem !== undefined && hasImportFailed(queueItem)
-    ? (queueItem.statusMessage ?? 'Lidarr downloaded the release but could not import it')
-    : null
+/**
+ * Lists what the user can do about a download Lidarr will not import, from Lidarr's status message:
+ * try a different download or import it by hand in Lidarr, and for an album Lidarr sees with no
+ * duration, which MusicBrainz is missing track lengths for, add the release to MusicBrainz too.
+ */
+export const attentionActionsFor = (message: string): AttentionAction[] =>
+  message.includes(ZERO_DURATION_MESSAGE)
+    ? ['different-download', 'import-by-hand', 'add-to-musicbrainz']
+    : ['different-download', 'import-by-hand']
+
+const failedImport = (queueItem: LidarrQueueItem | undefined): LidarrQueueItem | undefined =>
+  queueItem !== undefined && hasImportFailed(queueItem) ? queueItem : undefined
+
+const needsAttention = (request: StoredRequest, queueItem: LidarrQueueItem, now: string): AdvancedChanges => ({
+  ...recheck(request, 'needs-attention', STATUS_CHECK_MS, now),
+  queueItemId: queueItem.id,
+  attentionReason: queueItem.statusMessage ?? DEFAULT_ATTENTION_REASON,
+})
 
 const applyOutcomeRule = (
   request: StoredRequest,
@@ -170,8 +197,8 @@ const applyOutcomeRule = (
   if (isAlbumComplete(album)) return inLibrary(request, now)
 
   const queueItem = snapshot.queueByAlbum.get(albumId)
-  const queueFailure = importFailure(queueItem)
-  if (queueFailure !== null) return failedChanges(request, queueFailure, now)
+  const importFailedItem = failedImport(queueItem)
+  if (importFailedItem !== undefined) return needsAttention(request, importFailedItem, now)
   if (queueItem !== undefined) return recheck(request, 'downloading', STATUS_CHECK_MS, now)
 
   const latest = latestEvent(eventsSinceSearch(request, albumId, snapshot))
@@ -234,8 +261,8 @@ const advanceImport = (
 ): RequestChanges => {
   if (isAlbumComplete(album)) return inLibrary(request, now)
 
-  const queueFailure = importFailure(snapshot.queueByAlbum.get(albumId))
-  if (queueFailure !== null) return failedChanges(request, queueFailure, now)
+  const importFailedItem = failedImport(snapshot.queueByAlbum.get(albumId))
+  if (importFailedItem !== undefined) return needsAttention(request, importFailedItem, now)
 
   const latest = latestEvent(eventsSinceSearch(request, albumId, snapshot))
   if (latest?.eventType === 'albumImportIncomplete') {
@@ -245,6 +272,25 @@ const advanceImport = (
   return elapsedSince(request.stateChangedAt, now) > IMPORT_TIMEOUT_MS
     ? failedChanges(request, 'Lidarr did not finish importing the download', now)
     : recheck(request, 'importing', STATUS_CHECK_MS, now)
+}
+
+const advanceAttention = (
+  request: StoredRequest,
+  album: LidarrAlbum,
+  albumId: number,
+  snapshot: LidarrSnapshot,
+  now: string,
+): RequestChanges => {
+  if (isAlbumComplete(album)) return inLibrary(request, now)
+
+  const queueItem = snapshot.queueByAlbum.get(albumId)
+  if (queueItem === undefined) {
+    return failedChanges(request, 'The download left the Lidarr queue without being imported', now)
+  }
+  if (hasImportFailed(queueItem)) return needsAttention(request, queueItem, now)
+
+  const nextState = queueItem.trackedDownloadState === 'downloading' ? 'downloading' : 'importing'
+  return recheck(request, nextState, STATUS_CHECK_MS, now)
 }
 
 const remonitorArtist = async (
@@ -279,16 +325,25 @@ const decide = async (
       return advanceSearch(lidarr, request, album, albumId, snapshot, now, signal)
     case 'downloading':
       return applyOutcomeRule(request, album, albumId, snapshot, now)
+    case 'needs-attention':
+      return advanceAttention(request, album, albumId, snapshot, now)
     default:
       return advanceImport(request, album, albumId, snapshot, now)
   }
 }
 
 /**
- * Decides the next step for a request Lidarr is searching for, downloading or importing, from the
- * album's files and search time, the search command's status and the tick's queue and history
- * snapshot (only events on or after `historyWindowStart` count). Queued and failed requests are
- * started by the request tick instead.
+ * Decides the next step for a request Lidarr is searching for, downloading or importing, or that
+ * needs attention, from the album's files and search time, the search command's status and the
+ * tick's queue and history snapshot (only events on or after `historyWindowStart` count). Queued and
+ * failed requests are started by the request tick instead.
+ *
+ * A download Lidarr will not import (its queue record is `importFailed` or `importBlocked`) moves
+ * the request to `needs-attention` with the record's id and status message, without counting an
+ * attempt; it is never searched again automatically. While it needs attention, every file arriving
+ * puts it in the library, a newer failing record replaces the stored one, a record Lidarr is
+ * downloading or importing again moves it on, and the record leaving the queue without files fails
+ * the attempt through `failedChanges`. Leaving `needs-attention` clears the record id and reason.
  *
  * When the album read shows its artist unmonitored, as Lidarr's refresh after adding an artist can
  * leave it, the artist is monitored again; a failure of that call that is not transient is ignored.
@@ -298,7 +353,7 @@ const decide = async (
  *
  * @throws LidarrError when Lidarr is unreachable or rejects the API key, so the tick can postpone without counting an attempt
  * @throws AbortError when the signal is aborted
- * @throws Error when the request is not searching, downloading or importing
+ * @throws Error when the request is not searching, downloading, importing or needing attention
  */
 export const advanceRequest = async (
   lidarr: LidarrClient,
@@ -307,7 +362,7 @@ export const advanceRequest = async (
   now: string,
   signal: AbortSignal,
 ): Promise<AdvancedChanges> => {
-  if (request.state !== 'searching' && request.state !== 'downloading' && request.state !== 'importing') {
+  if (!ADVANCED_STATES.has(request.state)) {
     throw new Error(`A ${request.state} request is started by the request tick, not advanced`)
   }
   if (request.lidarrAlbumId === null) {

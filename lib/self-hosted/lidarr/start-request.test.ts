@@ -120,6 +120,7 @@ const createFakeLidarr = ({
     }),
     getCommandStatus: vi.fn(async () => null),
     getQueue: vi.fn(async () => []),
+    removeQueueItem: vi.fn(async () => undefined),
     getHistorySince: vi.fn(async () => []),
     getAddOptions: vi.fn(async (): Promise<LidarrAddOptions> => {
       failIfConfigured('getAddOptions')

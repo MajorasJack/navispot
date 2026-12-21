@@ -49,7 +49,7 @@ class PostponeRequests extends Error {
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-const FOLLOWED_STATES = new Set<StoredRequest['state']>(['searching', 'downloading', 'importing'])
+const FOLLOWED_STATES = new Set<StoredRequest['state']>(['searching', 'downloading', 'importing', 'needs-attention'])
 
 const EMPTY_SNAPSHOT: LidarrSnapshot = { queueByAlbum: new Map(), historyByAlbum: new Map() }
 
@@ -66,12 +66,22 @@ const earliestWindowStart = (requests: StoredRequest[]): string | null =>
       null,
     )
 
+const isNewer = (candidate: LidarrQueueItem, existing: LidarrQueueItem): boolean =>
+  candidate.added !== null && existing.added !== null && candidate.added !== existing.added
+    ? Date.parse(candidate.added) > Date.parse(existing.added)
+    : candidate.id > existing.id
+
+const isPreferred = (candidate: LidarrQueueItem, existing: LidarrQueueItem): boolean =>
+  hasImportFailed(candidate) === hasImportFailed(existing) ? isNewer(candidate, existing) : hasImportFailed(candidate)
+
+/**
+ * Keeps one queue record per album: the newest one Lidarr will not import when there is one,
+ * otherwise the newest. Newest compares the `added` times, or the ids when either has none.
+ */
 const indexQueue = (queue: LidarrQueueItem[]): Map<number, LidarrQueueItem> =>
   queue.reduce((byAlbum, item) => {
     const existing = byAlbum.get(item.albumId)
-    return existing !== undefined && hasImportFailed(existing)
-      ? byAlbum
-      : byAlbum.set(item.albumId, item)
+    return existing === undefined || isPreferred(item, existing) ? byAlbum.set(item.albumId, item) : byAlbum
   }, new Map<number, LidarrQueueItem>())
 
 const groupHistory = (history: LidarrHistoryEvent[]): Map<number, LidarrHistoryEvent[]> =>
@@ -100,10 +110,10 @@ const readSnapshot = async (
 /**
  * Creates the request tick, run after the playlist sync on every reconciler tick. It loads up to
  * twenty due requests and, with none due or no Lidarr configured, makes no Lidarr call. When any
- * due request is being followed (searching, downloading or importing) it reads Lidarr's queue
- * once, and its history from the earliest `historyWindowStart` among them. It then starts each
- * queued or failed request while fewer than `MAX_ACTIVE_SEARCHES` are searching or downloading, and
- * advances every other one.
+ * due request is being followed (searching, downloading, importing or needing attention) it reads
+ * Lidarr's queue once, and its history from the earliest `historyWindowStart` among them. It then
+ * starts each queued or failed request while fewer than `MAX_ACTIVE_SEARCHES` are searching or
+ * downloading, and advances every other one.
  *
  * Every change is written only while the request still has the state and attempts the tick read,
  * so a request reset in the meantime is left for the next tick to decide again. A request that

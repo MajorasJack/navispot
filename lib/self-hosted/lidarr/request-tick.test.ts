@@ -6,7 +6,7 @@ import { openDatabase } from '@/lib/self-hosted/store/database'
 import { recordTrackOutcomes, saveSnapshot } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseRequestState, SnapshotTrack, TrackState } from '@/lib/self-hosted/sync/types'
 import { SEARCH_CHECK_MS, TRANSIENT_RETRY_MS } from './advance-request'
-import { createLidarrClient } from './client'
+import { createLidarrClient, type LidarrQueueItem } from './client'
 import { createFakeLidarr, type FakeLidarr } from './fake-lidarr'
 import { createRequests, updateRequest, type RequestChanges } from './request-store'
 import { createRequestTick } from './request-tick'
@@ -109,6 +109,24 @@ describe('createRequestTick', () => {
     database
       .prepare('SELECT state, attempts, next_check_at, last_error FROM release_requests WHERE id = ?')
       .get(id) as unknown as RequestRow
+
+  const readQueueItemId = (id: number): number | null =>
+    (database.prepare('SELECT queue_item_id FROM release_requests WHERE id = ?').get(id) as { queue_item_id: number | null })
+      .queue_item_id
+
+  const holdWithQueue = async (queue: (albumId: number) => LidarrQueueItem[]): Promise<number> => {
+    const albumId = await addToLibrary(releaseIds[0])
+    const requestId = createRequest(releaseIds[0], { state: 'downloading', lidarrAlbumId: albumId, lastSearchAt: at(-60_000) })
+    await runTick({ ...lidarr.client, getQueue: async () => queue(albumId) })
+    return readQueueItemId(requestId) as number
+  }
+
+  const queueItem = (
+    albumId: number,
+    id: number,
+    trackedDownloadState: string,
+    added: string | null,
+  ): LidarrQueueItem => ({ id, albumId, trackedDownloadState, statusMessage: randomText('message'), added })
 
   const readTrackStates = (spotifyPlaylistIds: string[]): TrackState[] =>
     spotifyPlaylistIds.map(
@@ -318,6 +336,41 @@ describe('createRequestTick', () => {
     await runTick()
 
     expect(lidarr.calls.filter((call) => call === 'getQueue' || call === 'getHistorySince')).toEqual([])
+  })
+
+  it('holds a request on the newest download Lidarr will not import', async () => {
+    const queueItemId = await holdWithQueue((albumId) => [
+      queueItem(albumId, 52, 'importFailed', at(-60_000)),
+      queueItem(albumId, 51, 'importBlocked', at(-30_000)),
+    ])
+
+    expect(queueItemId).toBe(51)
+  })
+
+  it('holds a request on the download Lidarr will not import over a newer download', async () => {
+    const queueItemId = await holdWithQueue((albumId) => [
+      queueItem(albumId, 61, 'importFailed', at(-60_000)),
+      queueItem(albumId, 62, 'downloading', at(-30_000)),
+    ])
+
+    expect(queueItemId).toBe(61)
+  })
+
+  it('takes the higher id as the newest download when Lidarr gives no added time', async () => {
+    const queueItemId = await holdWithQueue((albumId) => [
+      queueItem(albumId, 72, 'importFailed', null),
+      queueItem(albumId, 71, 'importFailed', at(-30_000)),
+    ])
+
+    expect(queueItemId).toBe(72)
+  })
+
+  it('reads the queue but no history when only a request needing attention is due', async () => {
+    createRequest(releaseIds[0], { state: 'needs-attention', lidarrAlbumId: 1, lastSearchAt: at(-5 * 3_600_000) })
+
+    await runTick()
+
+    expect(lidarr.calls.filter((call) => call === 'getQueue' || call === 'getHistorySince')).toEqual(['getQueue'])
   })
 
   it('reads the history of an importing request from an hour before it started importing', async () => {

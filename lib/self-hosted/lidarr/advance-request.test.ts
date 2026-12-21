@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   advanceRequest,
+  attentionActionsFor,
   failedChanges,
+  historyWindowStart,
   IMPORT_TIMEOUT_MS,
   NO_GRAB_GRACE_MS,
+  RETRY_DELAYS_MS,
   SEARCH_CHECK_MS,
   SEARCH_UNVERIFIED_TIMEOUT_MS,
   startChanges,
@@ -16,6 +19,7 @@ import { LidarrError, type LidarrAlbum } from './types'
 
 const NOW = '2026-12-18T12:00:00.000Z'
 const ALBUM_ID = 42
+const QUEUE_ITEM_ID = 314
 const HOUR_MS = 3_600_000
 
 const at = (offsetMs: number): string => new Date(Date.parse(NOW) + offsetMs).toISOString()
@@ -68,10 +72,16 @@ const event = (eventType: string, offsetMs: number, message: string | null = nul
   message,
 })
 
-const queued = (trackedDownloadState: string, statusMessage: string | null = null): LidarrQueueItem => ({
+const queued = (
+  trackedDownloadState: string,
+  statusMessage: string | null = null,
+  id = QUEUE_ITEM_ID,
+): LidarrQueueItem => ({
+  id,
   albumId: ALBUM_ID,
   trackedDownloadState,
   statusMessage,
+  added: at(-10 * 60_000),
 })
 
 interface Scenario {
@@ -118,6 +128,15 @@ const downloading = (overrides: Partial<StoredRequest> = {}): StoredRequest =>
 
 const importing = (overrides: Partial<StoredRequest> = {}): StoredRequest =>
   buildRequest({ state: 'importing', ...overrides })
+
+const needingAttention = (overrides: Partial<StoredRequest> = {}): StoredRequest =>
+  buildRequest({
+    state: 'needs-attention',
+    lastError: null,
+    queueItemId: QUEUE_ITEM_ID,
+    attentionReason: 'No files found are eligible for import',
+    ...overrides,
+  })
 
 describe('failedChanges', () => {
   it.each([
@@ -303,16 +322,28 @@ describe('advanceRequest', () => {
       })
     })
 
-    it('fails with the queue message when the import failed', async () => {
+    it('holds a download Lidarr will not import for the user without counting an attempt', async () => {
       await expect(
         advance(downloading(), { queue: [queued('importFailed', 'No files found are eligible for import')] }),
-      ).resolves.toMatchObject({ state: 'failed', lastError: 'No files found are eligible for import' })
+      ).resolves.toEqual({
+        state: 'needs-attention',
+        lidarrAlbumId: ALBUM_ID,
+        lidarrArtistId: 9,
+        lidarrCommandId: 501,
+        searchBaseline: BASELINE,
+        attempts: 1,
+        lastSearchAt: SEARCHED_AT,
+        nextCheckAt: at(STATUS_CHECK_MS),
+        lastError: null,
+        queueItemId: QUEUE_ITEM_ID,
+        attentionReason: 'No files found are eligible for import',
+      })
     })
 
-    it('fails with the default message when the import is blocked without a message', async () => {
+    it('gives the default reason when the import is blocked without a message', async () => {
       await expect(advance(downloading(), { queue: [queued('importBlocked')] })).resolves.toMatchObject({
-        state: 'failed',
-        lastError: 'Lidarr downloaded the release but could not import it',
+        state: 'needs-attention',
+        attentionReason: 'Lidarr downloaded the release but could not import it',
       })
     })
 
@@ -388,10 +419,15 @@ describe('advanceRequest', () => {
       })
     })
 
-    it('fails with the queue message when the import failed', async () => {
+    it('holds a download Lidarr will not import for the user', async () => {
       await expect(
         advance(importing(), { queue: [queued('importFailed', 'Album match is not close enough')] }),
-      ).resolves.toMatchObject({ state: 'failed', lastError: 'Album match is not close enough' })
+      ).resolves.toMatchObject({
+        state: 'needs-attention',
+        attempts: 1,
+        queueItemId: QUEUE_ITEM_ID,
+        attentionReason: 'Album match is not close enough',
+      })
     })
 
     it('fails with the history message when the import was incomplete', async () => {
@@ -437,6 +473,60 @@ describe('advanceRequest', () => {
           history: [event('albumImportIncomplete', -80 * 60_000, 'Missing tracks 3 and 9')],
         }),
       ).resolves.toMatchObject({ state: 'failed', lastError: 'Missing tracks 3 and 9' })
+    })
+  })
+
+  describe('while needing attention', () => {
+    it('moves to the library once the album has all its files and clears the attention', async () => {
+      await expect(
+        advance(needingAttention(), { album: completeAlbum(), queue: [queued('importFailed', 'No files found')] }),
+      ).resolves.toMatchObject({ state: 'in-library', queueItemId: null, attentionReason: null })
+    })
+
+    it('fails with a retry when the download left the queue without files and clears the attention', async () => {
+      await expect(advance(needingAttention())).resolves.toMatchObject({
+        state: 'failed',
+        attempts: 2,
+        nextCheckAt: at(RETRY_DELAYS_MS[1]),
+        lastError: 'The download left the Lidarr queue without being imported',
+        queueItemId: null,
+        attentionReason: null,
+      })
+    })
+
+    it('stays needing attention with the newest failing download and its reason', async () => {
+      await expect(
+        advance(needingAttention(), { queue: [queued('importBlocked', 'Album duration is 0', QUEUE_ITEM_ID + 1)] }),
+      ).resolves.toMatchObject({
+        state: 'needs-attention',
+        attempts: 1,
+        nextCheckAt: at(STATUS_CHECK_MS),
+        queueItemId: QUEUE_ITEM_ID + 1,
+        attentionReason: 'Album duration is 0',
+      })
+    })
+
+    it('moves to importing and clears the attention once Lidarr is importing the download', async () => {
+      await expect(advance(needingAttention(), { queue: [queued('importing')] })).resolves.toMatchObject({
+        state: 'importing',
+        nextCheckAt: at(STATUS_CHECK_MS),
+        queueItemId: null,
+        attentionReason: null,
+      })
+    })
+
+    it('moves to downloading and clears the attention once Lidarr is downloading again', async () => {
+      await expect(advance(needingAttention(), { queue: [queued('downloading')] })).resolves.toMatchObject({
+        state: 'downloading',
+        queueItemId: null,
+        attentionReason: null,
+      })
+    })
+
+    it('fails and clears the attention when Lidarr no longer has the album', async () => {
+      await expect(
+        advance(needingAttention(), { album: new LidarrError('not-found', 'Lidarr could not find the requested resource', 404) }),
+      ).resolves.toMatchObject({ state: 'failed', queueItemId: null, attentionReason: null })
     })
   })
 
@@ -542,4 +632,27 @@ describe('advanceRequest', () => {
   it('rejects a request the tick starts instead', async () => {
     await expect(advance(buildRequest({ state: 'queued' }))).rejects.toThrow('queued')
   })
+})
+
+describe('historyWindowStart', () => {
+  it('reads no history for a request needing attention', () => {
+    expect(historyWindowStart(needingAttention())).toBeNull()
+  })
+})
+
+describe('attentionActionsFor', () => {
+  it('offers adding the release to MusicBrainz when Lidarr sees an album with no duration', () => {
+    expect(attentionActionsFor('Album duration is 0, cannot match')).toEqual([
+      'different-download',
+      'import-by-hand',
+      'add-to-musicbrainz',
+    ])
+  })
+
+  it.each(['No files found are eligible for import', 'Album match is not close enough', ''])(
+    'offers a different download or an import by hand for "%s"',
+    (message) => {
+      expect(attentionActionsFor(message)).toEqual(['different-download', 'import-by-hand'])
+    },
+  )
 })

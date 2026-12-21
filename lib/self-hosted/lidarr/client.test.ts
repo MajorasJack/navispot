@@ -150,21 +150,70 @@ describe('createLidarrClient', () => {
       jsonResponse({
         records: [
           {
+            id: 11,
             albumId: 1,
             trackedDownloadState: 'importBlocked',
             statusMessages: [{ title: 'x', messages: ['No files found'] }],
           },
-          { albumId: 2, trackedDownloadState: 'downloading', errorMessage: 'Disk full' },
-          { albumId: 3, trackedDownloadState: 'downloading' },
+          { id: 12, albumId: 2, trackedDownloadState: 'downloading', errorMessage: 'Disk full' },
+          { id: 13, albumId: 3, trackedDownloadState: 'downloading' },
         ],
       }),
     )
 
     await expect(createLidarrClient(config).getQueue()).resolves.toEqual([
-      { albumId: 1, trackedDownloadState: 'importBlocked', statusMessage: 'No files found' },
-      { albumId: 2, trackedDownloadState: 'downloading', statusMessage: 'Disk full' },
-      { albumId: 3, trackedDownloadState: 'downloading', statusMessage: null },
+      { id: 11, albumId: 1, trackedDownloadState: 'importBlocked', statusMessage: 'No files found', added: null },
+      { id: 12, albumId: 2, trackedDownloadState: 'downloading', statusMessage: 'Disk full', added: null },
+      { id: 13, albumId: 3, trackedDownloadState: 'downloading', statusMessage: null, added: null },
     ])
+  })
+
+  it('reads the id and the normalised time a queue item was added', async () => {
+    stubFetch(jsonResponse({ records: [{ id: 21, albumId: 1, trackedDownloadState: 'importFailed', added: '2026-12-20T10:15:00Z' }] }))
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toEqual([
+      { id: 21, albumId: 1, trackedDownloadState: 'importFailed', statusMessage: null, added: '2026-12-20T10:15:00.000Z' },
+    ])
+  })
+
+  it('reads an unparseable added time as unknown', async () => {
+    stubFetch(jsonResponse({ records: [{ id: 22, albumId: 1, trackedDownloadState: 'importFailed', added: 'soon' }] }))
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toMatchObject([{ id: 22, added: null }])
+  })
+
+  it('skips queue records without a numeric id', async () => {
+    stubFetch(
+      jsonResponse({
+        records: [
+          { id: '7', albumId: 1, trackedDownloadState: 'importFailed' },
+          { albumId: 2, trackedDownloadState: 'importFailed' },
+          { id: 8, albumId: 3, trackedDownloadState: 'downloading' },
+        ],
+      }),
+    )
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toEqual([
+      { id: 8, albumId: 3, trackedDownloadState: 'downloading', statusMessage: null, added: null },
+    ])
+  })
+
+  it('removes a queue item, blocklisting its release without removing it from the client or searching again', async () => {
+    const fetchMock = stubFetch(new Response(null, { status: 200 }))
+
+    await createLidarrClient(config).removeQueueItem(31)
+
+    const { url, init } = callAt(fetchMock)
+    expect([init.method, url]).toEqual([
+      'DELETE',
+      'http://lidarr:8686/api/v1/queue/31?blocklist=true&removeFromClient=false&skipRedownload=true',
+    ])
+  })
+
+  it('reports a queue item Lidarr no longer holds as not-found', async () => {
+    stubFetch(jsonResponse({}, 404))
+
+    await expect(createLidarrClient(config).removeQueueItem(32)).rejects.toMatchObject({ kind: 'not-found' })
   })
 
   it('reads history since a date and normalises the event dates', async () => {
@@ -190,14 +239,14 @@ describe('createLidarrClient', () => {
     stubFetch(
       jsonResponse({
         records: [
-          { albumId: null, trackedDownloadState: 'importFailed', title: 'Unmatched - Discography' },
-          { albumId: 4, trackedDownloadState: 'downloading' },
+          { id: 1, albumId: null, trackedDownloadState: 'importFailed', title: 'Unmatched - Discography' },
+          { id: 2, albumId: 4, trackedDownloadState: 'downloading' },
         ],
       }),
     )
 
     await expect(createLidarrClient(config).getQueue()).resolves.toEqual([
-      { albumId: 4, trackedDownloadState: 'downloading', statusMessage: null },
+      { id: 2, albumId: 4, trackedDownloadState: 'downloading', statusMessage: null, added: null },
     ])
   })
 

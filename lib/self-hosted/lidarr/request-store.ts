@@ -99,7 +99,14 @@ const RETRYABLE_STATES: readonly ReleaseRequestState[] = ['failed', 'gave-up']
 
 const LINKABLE_TRACK_STATES: readonly TrackState[] = ['not-found', 'unavailable']
 
-const ACTIVE_STATES: readonly ReleaseRequestState[] = ['searching', 'downloading', 'importing', 'queued', 'failed']
+const ACTIVE_STATES: readonly ReleaseRequestState[] = [
+  'searching',
+  'downloading',
+  'importing',
+  'needs-attention',
+  'queued',
+  'failed',
+]
 
 const NOT_DUE_STATES: readonly ReleaseRequestState[] = ['in-library', 'gave-up', 'not-found']
 
@@ -250,7 +257,8 @@ export const createRequests = (
 
 /**
  * Lists every release request with how many tracks and playlists want it: active requests
- * (searching, downloading, importing, queued or failed) first, then by next check time.
+ * (searching, downloading, importing, needing attention, queued or failed) first, then by next
+ * check time.
  */
 export const listRequests = (database: DatabaseSync): ReleaseRequestSummary[] =>
   (

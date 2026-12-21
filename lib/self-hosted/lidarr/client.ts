@@ -13,9 +13,11 @@ export interface AddTarget {
 export type LidarrCommandStatus = 'queued' | 'started' | 'completed' | 'failed'
 
 export interface LidarrQueueItem {
+  id: number
   albumId: number
   trackedDownloadState: string
   statusMessage: string | null
+  added: string | null
 }
 
 export interface LidarrHistoryEvent {
@@ -40,13 +42,16 @@ export interface LidarrClient {
   searchAlbum(albumId: number, signal?: AbortSignal): Promise<number>
   getCommandStatus(commandId: number, signal?: AbortSignal): Promise<LidarrCommandStatus | null>
   getQueue(signal?: AbortSignal): Promise<LidarrQueueItem[]>
+  removeQueueItem(queueItemId: number, signal?: AbortSignal): Promise<void>
   getHistorySince(since: string, signal?: AbortSignal): Promise<LidarrHistoryEvent[]>
   getAddOptions(signal?: AbortSignal): Promise<LidarrAddOptions>
   listArtists(signal?: AbortSignal): Promise<LidarrArtist[]>
 }
 
 interface RawQueueRecord {
+  id: unknown
   albumId: unknown
+  added?: unknown
   trackedDownloadState?: string
   errorMessage?: string
   statusMessages?: { messages?: string[] }[]
@@ -128,6 +133,9 @@ const requireString = (value: unknown): string => {
 const hasAlbum = <T extends { albumId: unknown }>(record: T): record is T & { albumId: number } =>
   typeof record.albumId === 'number'
 
+const hasQueueItemId = <T extends { id: unknown }>(record: T): record is T & { id: number } =>
+  typeof record.id === 'number'
+
 const requireAlbum = (value: unknown): LidarrAlbum => {
   if (!isRecord(value) || typeof value.title !== 'string' || !isRecord(value.artist)) {
     throw badResponse()
@@ -159,7 +167,10 @@ const sleep = (durationMs: number): Promise<void> =>
  * from the caller's signal, which is rethrown as an `AbortError`. Album lookups
  * retry a 5xx twice, after one then two seconds, as Lidarr's metadata server is often briefly busy. Unexpected response shapes are `bad-response`. Queue
  * and history records without a numeric album id, such as downloads Lidarr could not match to
- * an album, are skipped, as are history records without a string event type or a valid date.
+ * an album, are skipped, as are queue records without a numeric id and history records without a
+ * string event type or a valid date. A queue record's unparseable `added` time is read as null.
+ * `removeQueueItem` blocklists the download's release, leaves it in the download client and does
+ * not search again.
  */
 export const createLidarrClient = (
   config: { url: string; apiKey: string },
@@ -287,11 +298,25 @@ export const createLidarrClient = (
       const body = await getJson<unknown>(`/queue?page=1&pageSize=${QUEUE_PAGE_SIZE}`, signal)
       const records = requireRecords(isRecord(body) ? body.records : undefined) as unknown as RawQueueRecord[]
 
-      return records.filter(hasAlbum).map((record) => ({
-        albumId: record.albumId,
-        trackedDownloadState: record.trackedDownloadState ?? '',
-        statusMessage: record.statusMessages?.[0]?.messages?.[0] ?? record.errorMessage ?? null,
-      }))
+      return records
+        .filter(hasAlbum)
+        .filter(hasQueueItemId)
+        .map((record) => ({
+          id: record.id,
+          albumId: record.albumId,
+          trackedDownloadState: record.trackedDownloadState ?? '',
+          statusMessage: record.statusMessages?.[0]?.messages?.[0] ?? record.errorMessage ?? null,
+          added: toTimestampOrNull(record.added),
+        }))
+    },
+
+    removeQueueItem: async (queueItemId, signal): Promise<void> => {
+      const response = await send(
+        `/queue/${queueItemId}?blocklist=true&removeFromClient=false&skipRedownload=true`,
+        { method: 'DELETE' },
+        signal,
+      )
+      await response.body?.cancel()
     },
 
     getHistorySince: async (since, signal): Promise<LidarrHistoryEvent[]> => {
