@@ -32,6 +32,8 @@ const buildRequest = (overrides: Partial<StoredRequest> = {}): StoredRequest => 
   lastError: null,
   stateChangedAt: now,
   createdAt: now,
+  queueItemId: null,
+  attentionReason: null,
   ...overrides,
 })
 

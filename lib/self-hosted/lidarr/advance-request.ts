@@ -46,6 +46,8 @@ const currentChanges = (request: StoredRequest): RequestChanges => ({
   lastSearchAt: request.lastSearchAt,
   nextCheckAt: request.nextCheckAt,
   lastError: request.lastError,
+  queueItemId: request.queueItemId,
+  attentionReason: request.attentionReason,
 })
 
 const recheck = (

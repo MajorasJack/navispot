@@ -27,6 +27,8 @@ export interface StoredRequest {
   lastError: string | null
   stateChangedAt: string
   createdAt: string
+  queueItemId: number | null
+  attentionReason: string | null
 }
 
 export interface RequestChanges {
@@ -39,6 +41,8 @@ export interface RequestChanges {
   lastSearchAt: string | null
   nextCheckAt: string
   lastError: string | null
+  queueItemId: number | null
+  attentionReason: string | null
 }
 
 export interface ExpectedRequest {
@@ -68,6 +72,8 @@ interface RequestRow {
   last_error: string | null
   state_changed_at: string
   created_at: string
+  queue_item_id: number | null
+  attention_reason: string | null
 }
 
 type SummaryRow = Pick<
@@ -85,7 +91,7 @@ type SummaryRow = Pick<
 > & { track_count: number; playlist_count: number }
 
 const REQUEST_COLUMNS =
-  'id, foreign_album_id, album_title, artist_name, mode, state, lidarr_album_id, lidarr_artist_id, lidarr_command_id, search_baseline, attempts, last_search_at, next_check_at, last_error, state_changed_at, created_at'
+  'id, foreign_album_id, album_title, artist_name, mode, state, lidarr_album_id, lidarr_artist_id, lidarr_command_id, search_baseline, attempts, last_search_at, next_check_at, last_error, state_changed_at, created_at, queue_item_id, attention_reason'
 
 const RESETTABLE_STATES: readonly ReleaseRequestState[] = ['gave-up', 'failed', 'not-found', 'in-library']
 
@@ -109,6 +115,8 @@ const CHANGE_COLUMNS: Record<keyof RequestChanges, string> = {
   lastSearchAt: 'last_search_at',
   nextCheckAt: 'next_check_at',
   lastError: 'last_error',
+  queueItemId: 'queue_item_id',
+  attentionReason: 'attention_reason',
 }
 
 const TIMESTAMP_CHANGES: ReadonlySet<keyof RequestChanges> = new Set(['lastSearchAt', 'nextCheckAt'])
@@ -132,6 +140,8 @@ const toStoredRequest = (row: RequestRow): StoredRequest => ({
   lastError: row.last_error,
   stateChangedAt: row.state_changed_at,
   createdAt: row.created_at,
+  queueItemId: row.queue_item_id,
+  attentionReason: row.attention_reason,
 })
 
 const toSummary = (row: SummaryRow): ReleaseRequestSummary => ({

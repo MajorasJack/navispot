@@ -360,6 +360,8 @@ describe('request store', () => {
           lastError: null,
           stateChangedAt: NOW,
           createdAt: NOW,
+          queueItemId: null,
+          attentionReason: null,
         },
       ])
     })
@@ -372,9 +374,38 @@ describe('request store', () => {
 
       expect(countActiveSearches(database)).toBe(3)
     })
+
+    it('does not count requests that need attention', () => {
+      setRequestState(createSingleRequest(), 'needs-attention')
+
+      expect(countActiveSearches(database)).toBe(0)
+    })
   })
 
   describe('updateRequest', () => {
+    it('stores the queue item and the attention reason', () => {
+      const requestId = createSingleRequest()
+      const queueItemId = Math.floor(Math.random() * 100_000) + 1
+      const attentionReason = randomText('reason')
+
+      updateRequest(database, requestId, { state: 'needs-attention', queueItemId, attentionReason }, LATER)
+
+      expect(findDueRequests(database, LATER, 10)).toEqual([
+        expect.objectContaining({ id: requestId, state: 'needs-attention', queueItemId, attentionReason }),
+      ])
+    })
+
+    it('clears the queue item and the attention reason', () => {
+      const requestId = createSingleRequest()
+      updateRequest(database, requestId, { queueItemId: 7, attentionReason: randomText('reason') }, LATER)
+
+      updateRequest(database, requestId, { queueItemId: null, attentionReason: null }, LATER)
+
+      expect(findDueRequests(database, LATER, 10)).toEqual([
+        expect.objectContaining({ id: requestId, queueItemId: null, attentionReason: null }),
+      ])
+    })
+
     it('sets the state change time when the state changes', () => {
       const requestId = createSingleRequest()
 

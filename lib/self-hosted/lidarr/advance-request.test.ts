@@ -40,6 +40,8 @@ const buildRequest = (overrides: Partial<StoredRequest> = {}): StoredRequest => 
   lastError: 'Lidarr found no release to download',
   stateChangedAt: SEARCHED_AT,
   createdAt: at(-4 * 24 * HOUR_MS),
+  queueItemId: null,
+  attentionReason: null,
   ...overrides,
 })
 
@@ -189,6 +191,8 @@ describe('startChanges', () => {
       lastSearchAt: NOW,
       nextCheckAt: at(SEARCH_CHECK_MS),
       lastError: null,
+      queueItemId: null,
+      attentionReason: null,
     })
   })
 
@@ -414,6 +418,8 @@ describe('advanceRequest', () => {
         lastSearchAt: SEARCHED_AT,
         nextCheckAt: at(STATUS_CHECK_MS),
         lastError: null,
+        queueItemId: null,
+        attentionReason: null,
       })
     })
 

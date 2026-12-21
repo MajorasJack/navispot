@@ -40,7 +40,8 @@ export type ReleaseRequestState =
   | 'in-library'
   | 'failed'
   | 'gave-up'
-  | 'not-found';
+  | 'not-found'
+  | 'needs-attention';
 
 export interface ReleaseRequestSummary {
   id: number;
