@@ -47,7 +47,7 @@ interface PlaylistRow {
   last_error: string | null;
 }
 
-interface TrackRow {
+export interface TrackRow {
   position: number;
   spotify_track_id: string;
   track_key: string;
@@ -114,7 +114,7 @@ const toSummary = (playlist: PlaylistRow, countRows: CountRow[]): SyncedPlaylist
   };
 };
 
-const toStoredTrack = (row: TrackRow): StoredTrack => ({
+export const toStoredTrack = (row: TrackRow): StoredTrack => ({
   trackKey: row.track_key,
   spotifyTrackId: row.spotify_track_id === row.track_key ? null : row.spotify_track_id,
   title: row.title,
