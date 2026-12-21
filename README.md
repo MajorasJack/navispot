@@ -198,7 +198,14 @@ When `LIDARR_URL` and `LIDARR_API_KEY` are set, NaviSpot can ask Lidarr to downl
 - Lidarr cannot import into two artists with the same name ("Expected one artist, but found 2"). So NaviSpot will not add an artist when Lidarr already has a different artist of that name: the review shows such a release as not requestable with the reason, and a request for it gives up at once with the same message.
 - The server then follows each request through Lidarr: searching, downloading, importing and finally in your library. At most three requests search or download at once; the rest wait their turn.
 - If Lidarr cannot get a release, NaviSpot tries again after 1 hour, then 6 hours, then 1 day, then 3 days. If the last try also fails, it gives up and marks the songs as unavailable. There is no button to try again yet; `POST /api/sync/requests/{id}/retry` (with the access code in the `X-NaviSpot-Access-Code` header) starts a failed or given-up request over.
-- Lidarr can reject every release it finds with "Album duration is 0" when MusicBrainz has no track lengths for the release. The request then fails and is retried as above. Adding the track lengths in MusicBrainz, or grabbing the release by hand in Lidarr, fixes it.
+- Lidarr can reject every release it finds with "Album duration is 0" when MusicBrainz has no track lengths for the release. The request then fails and is retried as above. Adding the track lengths in MusicBrainz (the request then shows in Needs you with an **Add to MusicBrainz** button), or grabbing the release by hand in Lidarr, fixes it.
+- A song MusicBrainz lacks shows an **Add to MusicBrainz** button. It opens Harmony in a new tab, prefilled from the song's Spotify album (see `HARMONY_URL` above), so you can submit the release to MusicBrainz. The song then waits: NaviSpot checks again after 1 hour, 6 hours, then daily for 30 days, and requests it once Lidarr's metadata has the release. Lidarr's metadata server can lag behind MusicBrainz, so this can take a while. **Undo** stops the waiting. A song that Navidrome gets in the meantime stops waiting by itself.
+- A download Lidarr will not import moves to **Needs you**, with Lidarr's reason and these buttons. NaviSpot only acts on downloads of releases it requested.
+  - **Try a different download** blocklists that release in Lidarr and searches again. The files stay in the download client; NaviSpot never asks Lidarr to remove them.
+  - **Import by hand in Lidarr** links to Lidarr's queue. NaviSpot notices the import on its next check.
+  - **Add to MusicBrainz** appears only for "Album duration is 0".
+  - **Stop** gives up on the request.
+- A release that is already downloaded but not imported shows as "Downloaded, waiting for import in Lidarr" and cannot be requested again. Playlist rows show a count badge for the songs that are waiting or need you.
 - Downloaded songs arrive in the playlist after Navidrome's next library scan, in their Spotify position, in the same way as any other song that turns up in your library.
 
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
