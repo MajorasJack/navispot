@@ -320,15 +320,15 @@ describe('musicbrainz server client', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
-    it('throws after three retries that all return 503', async () => {
+    it('throws once every retry within the time budget returns 503', async () => {
       fetchMock.mockImplementation(async () => new Response('', { status: 503, headers: { 'Retry-After': '1' } }))
 
       const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
       const failure = expect(lookup).rejects.toThrow('MusicBrainz is unavailable')
-      await vi.advanceTimersByTimeAsync(10_000)
+      await vi.advanceTimersByTimeAsync(60_000)
 
       await failure
-      expect(fetchMock).toHaveBeenCalledTimes(4)
+      expect(fetchMock).toHaveBeenCalledTimes(6)
     })
 
     it('backs off instead when Retry-After asks for more than ten seconds', async () => {
@@ -357,16 +357,24 @@ describe('musicbrainz server client', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
-    it('rejects when the request times out', async () => {
+    it('rejects when every attempt times out', async () => {
       fetchMock.mockRejectedValue(new DOMException('The operation timed out.', 'TimeoutError'))
 
-      await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc])).rejects.toThrow('The operation timed out.')
+      const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      const failure = expect(lookup).rejects.toThrow('The operation timed out.')
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
     })
 
-    it('rejects on a network error', async () => {
+    it('rejects when every attempt fails with a network error', async () => {
       fetchMock.mockRejectedValue(new TypeError('fetch failed'))
 
-      await expect(client.lookupReleaseGroupsByIsrcs([firstIsrc])).rejects.toThrow('fetch failed')
+      const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      const failure = expect(lookup).rejects.toThrow('fetch failed')
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
     })
 
     it('rejects with the status on a 500', async () => {
@@ -384,7 +392,7 @@ describe('musicbrainz server client', () => {
   })
 
   describe('requestWithRetry', () => {
-    const url = 'https://musicbrainz.org/ws/2/recording?query=test&fmt=json'
+    const url = `https://musicbrainz.org/ws/2/recording?query=${Math.random().toString(36).slice(2)}&fmt=json`
     const unavailable = (headers: Record<string, string> = {}): Response => new Response('', { status: 503, headers })
 
     const requestRecordingDelays = async (): Promise<{ response: Promise<Response>; delays: number[] }> => {
@@ -395,6 +403,16 @@ describe('musicbrainz server client', () => {
       response.catch((): void => undefined)
       await vi.advanceTimersByTimeAsync(10_000)
       return { response, delays }
+    }
+
+    const recordStartTimes = (respond: (attempt: number) => Promise<Response>): number[] => {
+      const startTimes: number[] = []
+      const startedAt = Date.now()
+      fetchMock.mockImplementation(async () => {
+        startTimes.push(Date.now() - startedAt)
+        return respond(startTimes.length)
+      })
+      return startTimes
     }
 
     it('succeeds after two 503 responses, backing off one then two seconds', async () => {
@@ -412,13 +430,15 @@ describe('musicbrainz server client', () => {
       })
     })
 
-    it('throws after four 503 responses, backing off one, two then four seconds', async () => {
-      fetchMock.mockImplementation(async () => unavailable())
+    it('keeps retrying 503 responses with growing backoff until about thirty seconds have passed', async () => {
+      const startTimes = recordStartTimes(async () => unavailable())
 
-      const { response, delays } = await requestRecordingDelays()
+      const response = client.requestWithRetry(url)
+      const failure = expect(response).rejects.toThrow('MusicBrainz is unavailable')
+      await vi.advanceTimersByTimeAsync(60_000)
 
-      await expect(response).rejects.toThrow('MusicBrainz is unavailable')
-      expect({ delays, calls: fetchMock.mock.calls.length }).toEqual({ delays: [1000, 2000, 4000], calls: 4 })
+      await failure
+      expect(startTimes).toEqual([0, 1000, 3000, 7000, 15_000, 23_000])
     })
 
     it('waits for Retry-After when it is ten seconds or less', async () => {
@@ -430,6 +450,18 @@ describe('musicbrainz server client', () => {
       const { response, delays } = await requestRecordingDelays()
 
       expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [3000, 10_000] })
+    })
+
+    it('backs off instead of a Retry-After shorter than the backoff', async () => {
+      fetchMock
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': '1' }))
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': '1' }))
+        .mockResolvedValueOnce(unavailable({ 'Retry-After': '1' }))
+        .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [1000, 2000, 4000] })
     })
 
     it('backs off when Retry-After is longer than ten seconds or unreadable', async () => {
@@ -455,6 +487,66 @@ describe('musicbrainz server client', () => {
       await response
 
       expect(startTimes).toEqual([0, 1000, 2000])
+    })
+
+    it('retries a network error', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [1000] })
+    })
+
+    it('retries a timed out attempt', async () => {
+      fetchMock
+        .mockRejectedValueOnce(new DOMException('The operation timed out.', 'TimeoutError'))
+        .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+
+      const { response, delays } = await requestRecordingDelays()
+
+      expect({ status: (await response).status, delays }).toEqual({ status: 200, delays: [1000] })
+    })
+
+    it('rejects with the last network error once the time budget is spent', async () => {
+      const message = `fetch failed ${Math.random().toString(36).slice(2)}`
+      fetchMock.mockImplementation(async () => {
+        throw new TypeError(message)
+      })
+
+      const response = client.requestWithRetry(url)
+      const failure = expect(response).rejects.toThrow(message)
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await failure
+    })
+
+    it('stops waiting and rejects as soon as the caller aborts', async () => {
+      fetchMock.mockResolvedValue(unavailable({ 'Retry-After': '10' }))
+      const controller = new AbortController()
+
+      const response = client.requestWithRetry(url, controller.signal)
+      const failure = expect(response).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(500)
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(0)
+
+      await failure
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not retry a request the caller aborted', async () => {
+      const controller = new AbortController()
+      fetchMock.mockImplementation(async () => {
+        controller.abort()
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      })
+
+      const response = client.requestWithRetry(url, controller.signal)
+      const failure = expect(response).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      await failure
+      expect(fetchMock).toHaveBeenCalledTimes(1)
     })
   })
 

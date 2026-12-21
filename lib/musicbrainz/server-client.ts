@@ -35,7 +35,8 @@ const MUSICBRAINZ_BASE_URL = 'https://musicbrainz.org/ws/2'
 const REQUEST_TIMEOUT_MS = 10_000
 const RATE_INTERVAL_MS = 1_000
 const MAXIMUM_RETRY_AFTER_MS = 10_000
-const RETRY_BACKOFF_MS = [1_000, 2_000, 4_000]
+const RETRY_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000]
+const RETRY_BUDGET_MS = 30_000
 const PAGE_SIZE = 100
 const MAXIMUM_PAGES = 5
 const ISRCS_PER_REQUEST = 25
@@ -49,8 +50,22 @@ const KNOWN_PRIMARY_TYPES = new Set(['Album', 'Single', 'EP', 'Other'])
 
 export const normaliseIsrc = (isrc: string): string => isrc.trim().toUpperCase()
 
-const sleep = (durationMs: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, durationMs))
+const sleep = (durationMs: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const abort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, durationMs)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
 
 export const createRateQueue = (intervalMs: number): (<T>(task: () => Promise<T>) => Promise<T>) => {
   let tail: Promise<unknown> = Promise.resolve()
@@ -100,29 +115,47 @@ const retryAfterMs = (response: Response): number | null => {
   return waitMs <= MAXIMUM_RETRY_AFTER_MS ? waitMs : null
 }
 
+const backoffFor = (retry: number): number => RETRY_BACKOFF_MS[Math.min(retry, RETRY_BACKOFF_MS.length - 1)]
+
+type Attempt = { response: Response } | { failure: unknown }
+
 /**
- * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 503 up to three
- * times. Each retry waits for `Retry-After` when it gives ten seconds or less, and otherwise backs off one,
- * two then four seconds; every attempt still waits its turn in the rate queue. Throws when the last
- * attempt is also a 503. `delay` is injectable for tests.
+ * Sends a GET request to MusicBrainz through the one-per-second rate queue, retrying a 503, a network
+ * error or a timed out attempt until about thirty seconds have passed. Each retry backs off one, two,
+ * four then eight seconds, or waits for `Retry-After` instead when that is longer and ten seconds or
+ * less; every attempt still waits its turn in the rate queue. A retry whose wait would end past the
+ * budget is not made: the last 503 throws "MusicBrainz is unavailable" and the last network error is
+ * rethrown. An abort from the caller's signal, including during a wait, rejects at once without
+ * retrying. `delay` is injectable for tests.
  */
 export const requestWithRetry = async (
   url: string,
   signal?: AbortSignal,
-  { delay = sleep }: { delay?: (durationMs: number) => Promise<void> } = {},
+  { delay = sleep }: { delay?: (durationMs: number, signal?: AbortSignal) => Promise<void> } = {},
 ): Promise<Response> => {
-  for (const backoffMs of RETRY_BACKOFF_MS) {
-    const response = await fetchSearch(url, signal)
-    if (response.status !== 503) return response
+  const startedAt = Date.now()
 
-    await response.body?.cancel()
-    await delay(retryAfterMs(response) ?? backoffMs)
+  for (let retry = 0; ; retry += 1) {
+    signal?.throwIfAborted()
+    const attempt: Attempt = await fetchSearch(url, signal).then(
+      (response): Attempt => ({ response }),
+      (failure: unknown): Attempt => ({ failure }),
+    )
+    signal?.throwIfAborted()
+    if ('response' in attempt && attempt.response.status !== 503) return attempt.response
+
+    const waitMs = Math.max(
+      'response' in attempt ? (retryAfterMs(attempt.response) ?? 0) : 0,
+      backoffFor(retry),
+    )
+    if ('response' in attempt) await attempt.response.body?.cancel()
+    if (Date.now() - startedAt + waitMs > RETRY_BUDGET_MS) {
+      if ('failure' in attempt) throw attempt.failure
+      throw new Error(UNAVAILABLE_MESSAGE)
+    }
+
+    await delay(waitMs, signal)
   }
-
-  const response = await fetchSearch(url, signal)
-  if (response.status === 503) throw new Error(UNAVAILABLE_MESSAGE)
-
-  return response
 }
 
 const toPrimaryType = (value: string | null | undefined): MbReleaseGroup['primaryType'] =>

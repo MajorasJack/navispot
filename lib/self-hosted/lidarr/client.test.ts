@@ -327,22 +327,35 @@ describe('createLidarrClient', () => {
     await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).resolves.toEqual([album])
   })
 
-  it('gives up after two transient lookup failures', async () => {
-    const fetchMock = stubFetch(jsonResponse({}, 502), jsonResponse({}, 502))
+  it.each([500, 503])('retries an album lookup after a %i', async (status) => {
+    stubFetch(jsonResponse({}, status), jsonResponse([album]))
 
-    await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).rejects.toMatchObject({
-      kind: 'bad-response',
-      status: 502,
-    })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).resolves.toEqual([album])
   })
 
-  it('does not retry a lookup after a non-transient failure', async () => {
-    const fetchMock = stubFetch(jsonResponse({}, 500))
+  it('backs off one then two seconds between lookup retries', async () => {
+    const delays: number[] = []
+    stubFetch(jsonResponse({}, 503), jsonResponse({}, 502), jsonResponse([album]))
+
+    await createLidarrClient(config, { delay: async (durationMs) => void delays.push(durationMs) }).lookupAlbums('x')
+
+    expect(delays).toEqual([1000, 2000])
+  })
+
+  it('gives up after three failed lookups', async () => {
+    const fetchMock = stubFetch(jsonResponse({}, 502), jsonResponse({}, 503), jsonResponse({}, 500))
 
     await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).rejects.toMatchObject({
       kind: 'bad-response',
+      status: 500,
     })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([400, 401, 404])('does not retry a lookup after a %i', async (status) => {
+    const fetchMock = stubFetch(jsonResponse({}, status))
+
+    await expect(createLidarrClient(config, { delay: async () => {} }).lookupAlbums('x')).rejects.toBeInstanceOf(LidarrError)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 

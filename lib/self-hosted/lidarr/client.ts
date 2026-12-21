@@ -65,8 +65,7 @@ interface RawMetadataProfile {
 }
 
 const REQUEST_TIMEOUT_MS = 10_000
-const TRANSIENT_LOOKUP_STATUSES = new Set([502, 504])
-const LOOKUP_RETRY_DELAY_MS = 1_000
+const LOOKUP_RETRY_DELAYS_MS = [1_000, 2_000]
 const QUEUE_PAGE_SIZE = 500
 const KNOWN_COMMAND_STATUSES = new Set<LidarrCommandStatus>(['queued', 'started', 'completed', 'failed'])
 
@@ -147,7 +146,7 @@ const toHistoryEvent = (record: RawHistoryRecord): LidarrHistoryEvent[] => {
 }
 
 const isTransientLookupFailure = (error: unknown): boolean =>
-  error instanceof LidarrError && error.status !== undefined && TRANSIENT_LOOKUP_STATUSES.has(error.status)
+  error instanceof LidarrError && error.status !== undefined && error.status >= 500
 
 const sleep = (durationMs: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, durationMs))
@@ -157,7 +156,7 @@ const sleep = (durationMs: number): Promise<void> =>
  * times out after ten seconds and honours an optional caller abort signal.
  * Failures are raised as `LidarrError` with a stable `kind`, except an abort
  * from the caller's signal, which is rethrown as an `AbortError`. Album lookups
- * retry once on a transient 502 or 504. Unexpected response shapes are `bad-response`. Queue
+ * retry a 5xx twice, after one then two seconds, as Lidarr's metadata server is often briefly busy. Unexpected response shapes are `bad-response`. Queue
  * and history records without a numeric album id, such as downloads Lidarr could not match to
  * an album, are skipped, as are history records without a string event type or a valid date.
  */
@@ -215,16 +214,18 @@ export const createLidarrClient = (
       const lookup = async (): Promise<LidarrAlbum[]> =>
         requireArray<LidarrAlbum>(await getJson<unknown>(`/album/lookup?term=${encodeURIComponent(term)}`, signal))
 
-      try {
-        return await lookup()
-      } catch (error) {
-        if (!isTransientLookupFailure(error)) {
-          throw error
+      for (const retryDelayMs of LOOKUP_RETRY_DELAYS_MS) {
+        try {
+          return await lookup()
+        } catch (error) {
+          if (!isTransientLookupFailure(error)) {
+            throw error
+          }
+          await delay(retryDelayMs)
         }
-        await delay(LOOKUP_RETRY_DELAY_MS)
-
-        return lookup()
       }
+
+      return lookup()
     },
 
     getAlbum: async (albumId, signal): Promise<LidarrAlbum> =>
