@@ -2,7 +2,13 @@
 
 import { useEffect, useRef, type ReactNode } from "react"
 import { useToast } from "@/components/Toast"
-import { countOf, useLidarrReview, type ReviewRow, type UnresolvedSong } from "@/components/SelfHosted/useLidarrReview"
+import {
+  countOf,
+  useLidarrReview,
+  type NotFoundAlbum,
+  type ReviewRow,
+  type UnresolvedSong,
+} from "@/components/SelfHosted/useLidarrReview"
 import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
 import { spotifyClient, type SpotifyClient } from "@/lib/spotify/client"
 
@@ -22,6 +28,8 @@ export interface LidarrReviewDialogProps {
 const WAITING_FOR_IMPORT_LABEL = "Downloaded, waiting for import in Lidarr"
 
 const NO_SPOTIFY_ALBUM_TITLE = "Spotify has no album for this song"
+
+const NO_SPOTIFY_ALBUMS_TITLE = "Spotify has no album for these songs"
 
 const SMALL_BUTTON_CLASSES =
   "px-3 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
@@ -113,6 +121,14 @@ const ReleaseRow = ({ row, lidarrUrl, isDisabled, onToggle, onSwitchMode }: Rele
   </li>
 )
 
+const songLine = (song: UnresolvedSong): ReactNode => (
+  <>
+    <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
+    {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
+    {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
+  </>
+)
+
 interface UnresolvedListProps {
   songs: UnresolvedSong[]
   renderAction?: (song: UnresolvedSong) => ReactNode
@@ -122,14 +138,55 @@ const UnresolvedList = ({ songs, renderAction }: UnresolvedListProps): React.JSX
   <ul className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
     {songs.map((song) => (
       <li key={song.position} className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <span className="text-zinc-900 dark:text-zinc-100">{song.title}</span>
-          {song.artists.length > 0 && ` — ${song.artists.join(", ")}`}
-          {song.error !== null && <span className="block text-zinc-500 dark:text-zinc-500">{song.error}</span>}
-        </div>
+        <div className="min-w-0">{songLine(song)}</div>
         {renderAction?.(song)}
       </li>
     ))}
+  </ul>
+)
+
+const AlbumError = ({ error }: { error: string | null }): React.JSX.Element | null =>
+  error === null ? null : <span className="block text-red-700 dark:text-red-400">{error}</span>
+
+interface NotFoundListProps {
+  albums: NotFoundAlbum[]
+  renderAction: (album: NotFoundAlbum) => ReactNode
+}
+
+const NotFoundList = ({ albums, renderAction }: NotFoundListProps): React.JSX.Element => (
+  <ul className="space-y-2 text-xs text-zinc-600 dark:text-zinc-400">
+    {albums.map((album) =>
+      album.songs.length === 1 ? (
+        <li key={album.key} className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            {songLine(album.songs[0])}
+            <AlbumError error={album.error} />
+          </div>
+          {renderAction(album)}
+        </li>
+      ) : (
+        <li
+          key={album.key}
+          role="group"
+          aria-label={album.album}
+          className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-3 space-y-1"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <span className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">{album.album}</span>
+              {album.artist !== "" && <span className="block text-zinc-500 dark:text-zinc-400">{album.artist}</span>}
+            </div>
+            {renderAction(album)}
+          </div>
+          <ul className="list-disc pl-4 space-y-1">
+            {album.songs.map((song) => (
+              <li key={song.position}>{songLine(song)}</li>
+            ))}
+          </ul>
+          <AlbumError error={album.error} />
+        </li>
+      ),
+    )}
   </ul>
 )
 
@@ -138,9 +195,10 @@ const UnresolvedList = ({ songs, renderAction }: UnresolvedListProps): React.JSX
  * confirm which to request. Nothing is requested until Confirm is pressed. Songs whose lookup failed because
  * MusicBrainz or Lidarr was busy are listed apart, with a button to try just those again; the review also tries
  * them again once by itself a few seconds after the look-up, saying so meanwhile. A release Lidarr has
- * downloaded and is waiting to import cannot be requested, and links to Lidarr's queue. A song not found gets
- * Add to MusicBrainz, which opens Harmony in a new tab and moves the song to Waiting for MusicBrainz, where Undo
- * puts it back.
+ * downloaded and is waiting to import cannot be requested, and links to Lidarr's queue. Songs not found are
+ * grouped by album and first artist, and each album gets one Add to MusicBrainz, which opens Harmony in a new
+ * tab and moves its songs to Waiting for MusicBrainz, where Undo puts each back; a song whose wait could not be
+ * started stays in its album with the reason.
  *
  * Closing the dialog, by Cancel, the backdrop or Escape, aborts every request in flight.
  */
@@ -183,17 +241,20 @@ export function LidarrReviewDialog({
     onClose()
   }
 
-  const handleAddToMusicBrainz = (position: number): void => {
-    void review.addToMusicBrainz(position, window.open("about:blank", "_blank"))
+  const handleAddToMusicBrainz = (album: NotFoundAlbum): void => {
+    void review.addToMusicBrainz(
+      album.songs.map((song) => song.position),
+      window.open("about:blank", "_blank"),
+    )
   }
 
-  const renderAddToMusicBrainz = (song: UnresolvedSong): ReactNode =>
+  const renderAddToMusicBrainz = (album: NotFoundAlbum): ReactNode =>
     harmonyUrl && (
       <button
         type="button"
-        onClick={() => handleAddToMusicBrainz(song.position)}
-        disabled={isBusy || song.isUpdatingWait || song.hasNoSpotifyAlbum}
-        title={song.hasNoSpotifyAlbum ? NO_SPOTIFY_ALBUM_TITLE : undefined}
+        onClick={() => handleAddToMusicBrainz(album)}
+        disabled={isBusy || album.isUpdatingWait || album.hasNoSpotifyAlbum}
+        title={album.hasNoSpotifyAlbum ? (album.songs.length === 1 ? NO_SPOTIFY_ALBUM_TITLE : NO_SPOTIFY_ALBUMS_TITLE) : undefined}
         className={`shrink-0 ${SMALL_BUTTON_CLASSES}`}
       >
         Add to MusicBrainz
@@ -323,7 +384,7 @@ export function LidarrReviewDialog({
               <h3 id="lidarr-not-found-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
                 Not found in Lidarr
               </h3>
-              <UnresolvedList songs={review.notFound} renderAction={renderAddToMusicBrainz} />
+              <NotFoundList albums={review.notFoundAlbums} renderAction={renderAddToMusicBrainz} />
             </section>
           )}
           {review.waiting.length > 0 && (

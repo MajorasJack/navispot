@@ -453,4 +453,89 @@ describe('LidarrReviewDialog', () => {
       message: screen.queryByText('Some lookups were busy — trying them again…'),
     }).toEqual({ calls: 2, tryAgain: false, message: null });
   });
+
+  describe('songs not found on the same album', () => {
+    const onNightDrive = (position: number, overrides: Partial<PlaylistTrackSummary> = {}): PlaylistTrackSummary => ({
+      ...playlistTrack(position),
+      album: position === 1 ? ' night DRIVE ' : 'Night Drive',
+      artists: ['The Artist'],
+      ...overrides,
+    });
+
+    const renderAlbum = async (tracks: PlaylistTrackSummary[]) => {
+      fetchTracksMock.mockResolvedValue(tracks);
+      resolveMock.mockResolvedValue(tracks.map((track) => unresolved(track.position, 'No release found')));
+      renderDialog();
+      return screen.findByRole('group', { name: 'Night Drive' });
+    };
+
+    const harmonyTab = () => {
+      const tab = { close: vi.fn(), opener: {}, location: { href: 'about:blank' } };
+      return { tab, openSpy: vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window) };
+    };
+
+    it('shows the album with its artist, its songs and one Add to MusicBrainz button', async () => {
+      const album = await renderAlbum([onNightDrive(0), onNightDrive(1)]);
+
+      expect({
+        artist: album.textContent?.includes('The Artist'),
+        songs: album.textContent?.includes('Song 0') && album.textContent.includes('Song 1'),
+        buttons: within(album).getAllByRole('button', { name: 'Add to MusicBrainz' }).length,
+      }).toEqual({ artist: true, songs: true, buttons: 1 });
+    });
+
+    it('opens one Harmony tab and starts waiting for every song on the album', async () => {
+      const { openSpy } = harmonyTab();
+      getTrack.mockResolvedValue({ id: 'track-0', name: 'Song 0', artists: [], album: { id: 'album-x', name: 'Night Drive' }, duration_ms: 1000, external_ids: {} });
+      startWaitMock.mockImplementation(async ({ position }) => waitOn(playlistTrack(position)));
+      const album = await renderAlbum([onNightDrive(0), onNightDrive(1), onNightDrive(2)]);
+
+      fireEvent.click(within(album).getByRole('button', { name: 'Add to MusicBrainz' }));
+
+      const waiting = await screen.findByRole('region', { name: 'Waiting for MusicBrainz' });
+      await vi.waitFor(() => expect(within(waiting).getAllByRole('button', { name: 'Undo' })).toHaveLength(3));
+      expect({ tabs: openSpy.mock.calls.length, waits: startWaitMock.mock.calls.map(([body]) => body.position) }).toEqual({ tabs: 1, waits: [0, 1, 2] });
+    });
+
+    it('keeps a song whose wait failed in the album and shows why', async () => {
+      harmonyTab();
+      getTrack.mockResolvedValue({ id: 'track-0', name: 'Song 0', artists: [], album: { id: 'album-x', name: 'Night Drive' }, duration_ms: 1000, external_ids: {} });
+      startWaitMock.mockImplementation(async ({ position }) => {
+        if (position === 1) throw new Error('Song is not missing');
+        return waitOn(playlistTrack(position));
+      });
+      await renderAlbum([onNightDrive(0), onNightDrive(1), onNightDrive(2)]);
+
+      fireEvent.click(within(screen.getByRole('group', { name: 'Night Drive' })).getByRole('button', { name: 'Add to MusicBrainz' }));
+
+      const notFound = await screen.findByRole('region', { name: 'Not found in Lidarr' });
+      await vi.waitFor(() => expect(notFound.textContent).toContain('Song 1: Song is not missing'));
+      expect({ notFound: notFound.textContent?.includes('Song 0'), waiting: screen.getByRole('region', { name: 'Waiting for MusicBrainz' }).textContent?.includes('Song 2') }).toEqual({
+        notFound: false,
+        waiting: true,
+      });
+    });
+
+    it('disables Add to MusicBrainz for an album where no song has a Spotify track id', async () => {
+      const album = await renderAlbum([
+        onNightDrive(0, { spotifyTrackId: null, trackKey: 'local:zero' }),
+        onNightDrive(1, { spotifyTrackId: null, trackKey: 'local:one' }),
+      ]);
+
+      const button = within(album).getByRole('button', { name: 'Add to MusicBrainz' }) as HTMLButtonElement;
+      expect({ disabled: button.disabled, title: button.title }).toEqual({ disabled: true, title: 'Spotify has no album for these songs' });
+    });
+
+    it('shows no Add to MusicBrainz button without Harmony', async () => {
+      fetchTracksMock.mockResolvedValue([onNightDrive(0), onNightDrive(1)]);
+      resolveMock.mockResolvedValue([unresolved(0, 'No release found'), unresolved(1, 'No release found')]);
+      render(
+        <LidarrReviewDialog spotifyPlaylistId="playlist-1" playlistName="Road Trip" accessCode="secret-code" spotify={{ getTrack }} onClose={onClose} />,
+      );
+
+      const album = await screen.findByRole('group', { name: 'Night Drive' });
+
+      expect(within(album).queryByRole('button', { name: 'Add to MusicBrainz' })).toBeNull();
+    });
+  });
 });

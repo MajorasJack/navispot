@@ -34,6 +34,8 @@ export interface ReviewSong {
   spotifyTrackId: string | null
   title: string
   artists: string[]
+  /** The album name stored for the track, which may be empty. */
+  album: string
 }
 
 export interface UnresolvedSong extends ReviewSong {
@@ -42,6 +44,23 @@ export interface UnresolvedSong extends ReviewSong {
   hasNoSpotifyAlbum: boolean
   /** True while the song's MusicBrainz wait is being started or cancelled. */
   isUpdatingWait: boolean
+}
+
+/** Songs not found in Lidarr that share an album name and first artist, added to MusicBrainz together. */
+export interface NotFoundAlbum {
+  /** Identifies the album within the review: its normalised name and first artist. */
+  key: string
+  /** The album name as stored for the album's first song. */
+  album: string
+  /** The first artist of the album's first song. */
+  artist: string
+  songs: UnresolvedSong[]
+  /** True when no song in the album has a Spotify album, so Harmony has nothing to import. */
+  hasNoSpotifyAlbum: boolean
+  /** True while any of the album's songs has its MusicBrainz wait being started or cancelled. */
+  isUpdatingWait: boolean
+  /** Why waits for some of its songs could not be started, or null. */
+  error: string | null
 }
 
 export interface ReviewRow {
@@ -65,6 +84,7 @@ export interface LidarrReview {
   progress: { done: number; total: number }
   rows: ReviewRow[]
   notFound: UnresolvedSong[]
+  notFoundAlbums: NotFoundAlbum[]
   waiting: UnresolvedSong[]
   busy: UnresolvedSong[]
   error: string | null
@@ -78,7 +98,7 @@ export interface LidarrReview {
   switchMode: (foreignAlbumId: string, mode: ReleaseMode) => Promise<void>
   retryBusy: () => Promise<void>
   submit: () => Promise<number[] | null>
-  addToMusicBrainz: (position: number, tab: HarmonyTab | null) => Promise<void>
+  addToMusicBrainz: (positions: readonly number[], tab: HarmonyTab | null) => Promise<void>
   undoWait: (position: number) => Promise<void>
 }
 
@@ -115,6 +135,35 @@ const withoutItem = <Item>(items: ReadonlySet<Item>, item: Item): Set<Item> => {
   return remaining
 }
 
+const normaliseName = (name: string): string => name.trim().toLowerCase()
+
+const albumKeyOf = ({ position, album, artists }: ReviewSong): string =>
+  normaliseName(album) === "" ? `position:${position}` : `album:${normaliseName(album)}\u0000${normaliseName(artists[0] ?? "")}`
+
+/** Groups not-found songs by album name and first artist, keeping the order of each album's first song. */
+const groupByAlbum = (songs: readonly UnresolvedSong[], waitErrors: ReadonlyMap<number, string>): NotFoundAlbum[] => {
+  const songsByAlbum = songs.reduce(
+    (grouped, song) => grouped.set(albumKeyOf(song), [...(grouped.get(albumKeyOf(song)) ?? []), song]),
+    new Map<string, UnresolvedSong[]>(),
+  )
+
+  return [...songsByAlbum].map(([key, albumSongs]): NotFoundAlbum => {
+    const errors = albumSongs.flatMap((song) => {
+      const waitError = waitErrors.get(song.position)
+      return waitError === undefined ? [] : [`${song.title}: ${waitError}`]
+    })
+    return {
+      key,
+      album: albumSongs[0].album,
+      artist: albumSongs[0].artists[0] ?? "",
+      songs: albumSongs,
+      hasNoSpotifyAlbum: albumSongs.every((song) => song.hasNoSpotifyAlbum),
+      isUpdatingWait: albumSongs.some((song) => song.isUpdatingWait),
+      error: errors.length > 0 ? errors.join(". ") : null,
+    }
+  })
+}
+
 /** Loads the songs already waiting for MusicBrainz; a failure gives none, so the review still opens. */
 const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Promise<Set<string>> =>
   new Set((await fetchWaits(accessCode, signal).catch((): ListedWait[] => [])).map((wait) => wait.trackKey))
@@ -134,10 +183,14 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * cancels it. Other songs with no release are listed in `notFound`, or
  * in `waiting` when the server is already waiting for MusicBrainz to know them. A release Lidarr has downloaded
  * and is waiting to import is `waitingForImport`, and, like a blocked one, cannot be ticked.
- * `addToMusicBrainz` sends the already opened `tab` to the Harmony page for the song's Spotify album and starts
- * waiting for the song in its current mode, which moves it to `waiting`. That mode is always `full-release`
- * today: a song with no release has no row to switch, and a switch that finds nothing keeps the song's release; when Spotify has no album for it, the
- * tab is closed and the song is marked `hasNoSpotifyAlbum`. `undoWait` cancels a song's wait and puts it back in
+ * Songs in `notFound` are also grouped in `notFoundAlbums` by album name and first artist, ignoring case and
+ * surrounding spaces; a song without an album name is a group of its own. `addToMusicBrainz` takes the
+ * positions of one such album, sends the already opened `tab` to the Harmony page for the Spotify album of its
+ * first song with a Spotify track id, and starts waiting for every one of the songs in its current mode, which
+ * moves each to `waiting`. That mode is always `full-release` today: a song with no release has no row to
+ * switch, and a switch that finds nothing keeps the song's release. A song whose wait cannot be started stays
+ * in its album, whose `error` says why. When Spotify has no album for the linked song, the tab is closed and
+ * that song is marked `hasNoSpotifyAlbum`. `undoWait` cancels a song's wait and puts it back in
  * `notFound`; it does nothing for a song the review has no track key for.
  * A song the server reports as no longer missing drops out of the review.
  * `switchMode` re-resolves one row's songs in the other mode and regroups
@@ -160,6 +213,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
   const [waitingTrackKeys, setWaitingTrackKeys] = useState<ReadonlySet<string>>(new Set())
   const [albumlessPositions, setAlbumlessPositions] = useState<ReadonlySet<number>>(new Set())
   const [updatingWaitPositions, setUpdatingWaitPositions] = useState<ReadonlySet<number>>(new Set())
+  const [waitErrors, setWaitErrors] = useState<ReadonlyMap<number, string>>(new Map())
   const controllerRef = useRef<AbortController>(new AbortController())
   const autoRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const resolveBusyAgainRef = useRef<() => Promise<void>>(async (): Promise<void> => undefined)
@@ -188,9 +242,9 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         setWaitingTrackKeys(trackKeys)
         setSongs(
           new Map(
-            missingTracks.map(({ position, trackKey, spotifyTrackId, title, artists }) => [
+            missingTracks.map(({ position, trackKey, spotifyTrackId, title, artists, album }) => [
               position,
-              { position, trackKey, spotifyTrackId, title, artists },
+              { position, trackKey, spotifyTrackId, title, artists, album },
             ]),
           ),
         )
@@ -222,7 +276,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
 
   const songFor = useCallback(
     (position: number): ReviewSong =>
-      songs.get(position) ?? { position, trackKey: "", spotifyTrackId: null, title: `Song ${position + 1}`, artists: [] },
+      songs.get(position) ?? { position, trackKey: "", spotifyTrackId: null, title: `Song ${position + 1}`, artists: [], album: "" },
     [songs],
   )
 
@@ -282,6 +336,8 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     (): UnresolvedSong[] => unresolvedSongs((result) => !isTemporaryFailure(result) && !isWaiting(result)),
     [unresolvedSongs, isWaiting],
   )
+
+  const notFoundAlbums = useMemo((): NotFoundAlbum[] => groupByAlbum(notFound, waitErrors), [notFound, waitErrors])
 
   const waiting = useMemo(
     (): UnresolvedSong[] => unresolvedSongs((result) => !isTemporaryFailure(result) && isWaiting(result)),
@@ -403,9 +459,11 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
   }, [rows, modes, spotifyPlaylistId, accessCode])
 
   const addToMusicBrainz = useCallback(
-    async (position: number, tab: HarmonyTab | null): Promise<void> => {
-      const { spotifyTrackId } = songFor(position)
-      if (spotifyTrackId === null || harmonyUrl === null) {
+    async (positions: readonly number[], tab: HarmonyTab | null): Promise<void> => {
+      const linkSong = positions
+        .map(songFor)
+        .find((song) => song.spotifyTrackId !== null && !albumlessPositions.has(song.position))
+      if (!linkSong || linkSong.spotifyTrackId === null || harmonyUrl === null) {
         tab?.close()
         return
       }
@@ -414,30 +472,41 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         return
       }
       const { signal } = controllerRef.current
+      const withoutPositions = <Value>(current: ReadonlyMap<number, Value>): Map<number, Value> =>
+        new Map([...current].filter(([position]) => !positions.includes(position)))
       setError(null)
-      setUpdatingWaitPositions((current) => withItem(current, position))
+      setWaitErrors(withoutPositions)
+      setUpdatingWaitPositions((current) => new Set([...current, ...positions]))
 
       try {
-        const link = await findHarmonyLink(spotify, harmonyUrl, spotifyTrackId, signal).catch((lookupError: unknown) => {
+        const link = await findHarmonyLink(spotify, harmonyUrl, linkSong.spotifyTrackId, signal).catch((lookupError: unknown) => {
           tab.close()
           throw lookupError
         })
         if (link === null) {
           tab.close()
-          setAlbumlessPositions((current) => withItem(current, position))
+          setAlbumlessPositions((current) => withItem(current, linkSong.position))
           return
         }
         tab.opener = null
         tab.location.href = link
-        const wait = await startWait({ spotifyPlaylistId, position, mode: modeOf(modes, position) }, accessCode, signal)
-        setWaitingTrackKeys((current) => withItem(current, wait.trackKey))
+        const outcomes = await Promise.allSettled(
+          positions.map((position) => startWait({ spotifyPlaylistId, position, mode: modeOf(modes, position) }, accessCode, signal)),
+        )
+        if (signal.aborted) return
+        const startedTrackKeys = outcomes.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value.trackKey] : []))
+        const failures = outcomes.flatMap((outcome, index): [number, string][] =>
+          outcome.status === "rejected" ? [[positions[index], describeError(outcome.reason)]] : [],
+        )
+        setWaitingTrackKeys((current) => new Set([...current, ...startedTrackKeys]))
+        setWaitErrors((current) => new Map([...current, ...failures]))
       } catch (addError) {
         if (!signal.aborted) setError(describeError(addError))
       } finally {
-        if (!signal.aborted) setUpdatingWaitPositions((current) => withoutItem(current, position))
+        if (!signal.aborted) setUpdatingWaitPositions((current) => new Set([...current].filter((position) => !positions.includes(position))))
       }
     },
-    [songFor, harmonyUrl, spotify, spotifyPlaylistId, modes, accessCode],
+    [songFor, albumlessPositions, harmonyUrl, spotify, spotifyPlaylistId, modes, accessCode],
   )
 
   const undoWait = useCallback(
@@ -465,6 +534,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     progress,
     rows,
     notFound,
+    notFoundAlbums,
     waiting,
     busy,
     error,

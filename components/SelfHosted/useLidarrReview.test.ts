@@ -305,7 +305,7 @@ describe('useLidarrReview', () => {
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
     const tab = fakeTab();
 
-    await act(() => result.current.addToMusicBrainz(0, tab));
+    await act(() => result.current.addToMusicBrainz([0], tab));
 
     expect({ href: tab.location.href, opener: tab.opener, trackId: getTrack.mock.calls[0][0] }).toEqual({
       href: `${HARMONY_URL}/release?url=${encodeURIComponent(`https://open.spotify.com/album/${albumId}`)}`,
@@ -319,7 +319,7 @@ describe('useLidarrReview', () => {
     startWaitMock.mockResolvedValue(waitOn(playlistTrack(0)));
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
 
-    await act(() => result.current.addToMusicBrainz(0, fakeTab()));
+    await act(() => result.current.addToMusicBrainz([0], fakeTab()));
 
     expect(startWaitMock).toHaveBeenCalledWith({ spotifyPlaylistId: 'playlist-1', position: 0, mode: 'full-release' }, 'secret-code', expect.any(AbortSignal));
   });
@@ -333,7 +333,7 @@ describe('useLidarrReview', () => {
     await waitFor(() => expect(result.current.phase).toBe('ready'));
     await act(() => result.current.retryBusy());
 
-    await act(() => result.current.addToMusicBrainz(0, fakeTab()));
+    await act(() => result.current.addToMusicBrainz([0], fakeTab()));
 
     expect(startWaitMock.mock.calls[0][0]).toEqual({ spotifyPlaylistId: 'playlist-1', position: 0, mode: 'full-release' });
   });
@@ -343,7 +343,7 @@ describe('useLidarrReview', () => {
     startWaitMock.mockResolvedValue(waitOn(playlistTrack(0)));
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
 
-    await act(() => result.current.addToMusicBrainz(0, fakeTab()));
+    await act(() => result.current.addToMusicBrainz([0], fakeTab()));
 
     expect({ waiting: result.current.waiting.map((song) => song.position), notFound: result.current.notFound }).toEqual({ waiting: [0], notFound: [] });
   });
@@ -353,7 +353,7 @@ describe('useLidarrReview', () => {
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
     const tab = fakeTab();
 
-    await act(() => result.current.addToMusicBrainz(0, tab));
+    await act(() => result.current.addToMusicBrainz([0], tab));
 
     expect({ closed: tab.close.mock.calls.length, hasNoSpotifyAlbum: result.current.notFound[0].hasNoSpotifyAlbum, waits: startWaitMock.mock.calls.length }).toEqual({
       closed: 1,
@@ -373,7 +373,7 @@ describe('useLidarrReview', () => {
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
     const tab = fakeTab();
 
-    await act(() => result.current.addToMusicBrainz(0, tab));
+    await act(() => result.current.addToMusicBrainz([0], tab));
 
     expect({ closed: tab.close.mock.calls.length, error: result.current.error }).toEqual({ closed: 1, error: 'Spotify API error: 503' });
   });
@@ -381,7 +381,7 @@ describe('useLidarrReview', () => {
   it('asks for pop-ups to be allowed when the tab could not be opened', async () => {
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
 
-    await act(() => result.current.addToMusicBrainz(0, null));
+    await act(() => result.current.addToMusicBrainz([0], null));
 
     expect({ error: result.current.error, lookups: getTrack.mock.calls.length }).toEqual({
       error: 'Your browser blocked the Harmony tab: allow pop-ups for this site and try again',
@@ -389,14 +389,18 @@ describe('useLidarrReview', () => {
     });
   });
 
-  it('keeps the song with the not-found songs and shows the error when the wait cannot be started', async () => {
+  it("keeps the song with the not-found songs and shows the error on its album when the wait cannot be started", async () => {
     getTrack.mockResolvedValue(spotifyTrackOn('album-1'));
     startWaitMock.mockRejectedValue(new Error('Song is not missing'));
     const { result } = await renderNotFoundReview([playlistTrack(0)]);
 
-    await act(() => result.current.addToMusicBrainz(0, fakeTab()));
+    await act(() => result.current.addToMusicBrainz([0], fakeTab()));
 
-    expect({ notFound: result.current.notFound.map((song) => song.position), error: result.current.error }).toEqual({ notFound: [0], error: 'Song is not missing' });
+    expect({
+      notFound: result.current.notFound.map((song) => song.position),
+      albumError: result.current.notFoundAlbums[0].error,
+      error: result.current.error,
+    }).toEqual({ notFound: [0], albumError: 'Song 0: Song is not missing', error: null });
   });
 
   it("cancels the song's wait on undo", async () => {
@@ -450,6 +454,114 @@ describe('useLidarrReview', () => {
 
     expect(resolveMock.mock.calls[0][2].aborted).toBe(true);
     expect(result.current.error).toBeNull();
+  });
+
+  describe('grouping songs not found by album', () => {
+    const onAlbum = (position: number, album: string, artist: string, overrides: Partial<PlaylistTrackSummary> = {}): PlaylistTrackSummary => ({
+      ...playlistTrack(position),
+      album,
+      artists: [artist, `Guest ${position}`],
+      ...overrides,
+    });
+
+    const groupedPositions = (albums: { songs: { position: number }[] }[]): number[][] =>
+      albums.map((album) => album.songs.map((song) => song.position));
+
+    it('groups songs with the same album and first artist, ignoring case and surrounding spaces', async () => {
+      const { result } = await renderNotFoundReview([
+        onAlbum(0, 'Night Drive', 'The Artist'),
+        onAlbum(1, 'Other Album', 'The Artist'),
+        onAlbum(2, '  night drive ', 'the ARTIST  '),
+      ]);
+
+      expect(groupedPositions(result.current.notFoundAlbums)).toEqual([[0, 2], [1]]);
+    });
+
+    it('keeps albums of the same name by different artists apart', async () => {
+      const { result } = await renderNotFoundReview([onAlbum(0, 'Greatest Hits', 'First Artist'), onAlbum(1, 'Greatest Hits', 'Second Artist')]);
+
+      expect(groupedPositions(result.current.notFoundAlbums)).toEqual([[0], [1]]);
+    });
+
+    it('keeps songs without an album name apart', async () => {
+      const { result } = await renderNotFoundReview([onAlbum(0, '', 'The Artist'), onAlbum(1, ' ', 'The Artist')]);
+
+      expect(groupedPositions(result.current.notFoundAlbums)).toEqual([[0], [1]]);
+    });
+
+    it("names each album by its first song's album and first artist", async () => {
+      const { result } = await renderNotFoundReview([onAlbum(0, 'Night Drive', 'The Artist'), onAlbum(1, 'NIGHT DRIVE', 'the artist')]);
+
+      expect(result.current.notFoundAlbums.map(({ album, artist }) => ({ album, artist }))).toEqual([{ album: 'Night Drive', artist: 'The Artist' }]);
+    });
+
+    it("opens one Harmony link from the album's first song with a Spotify id and waits for every song", async () => {
+      getTrack.mockResolvedValue(spotifyTrackOn('album-x'));
+      startWaitMock.mockImplementation(async ({ position }) => waitOn(playlistTrack(position)));
+      const tracks = [
+        onAlbum(0, 'Night Drive', 'The Artist', { spotifyTrackId: null, trackKey: 'local:zero' }),
+        onAlbum(1, 'Night Drive', 'The Artist'),
+        onAlbum(2, 'Night Drive', 'The Artist'),
+      ];
+      const { result } = await renderNotFoundReview(tracks);
+      const tab = fakeTab();
+
+      await act(() => result.current.addToMusicBrainz([0, 1, 2], tab));
+
+      expect({
+        lookups: getTrack.mock.calls.map(([trackId]) => trackId),
+        href: tab.location.href,
+        waits: startWaitMock.mock.calls.map(([body]) => body),
+      }).toEqual({
+        lookups: ['track-1'],
+        href: `${HARMONY_URL}/release?url=${encodeURIComponent('https://open.spotify.com/album/album-x')}`,
+        waits: [0, 1, 2].map((position) => ({ spotifyPlaylistId: 'playlist-1', position, mode: 'full-release' })),
+      });
+    });
+
+    it('moves the songs whose wait started and keeps the ones that failed in the album with the error', async () => {
+      getTrack.mockResolvedValue(spotifyTrackOn('album-x'));
+      startWaitMock.mockImplementation(async ({ position }) => {
+        if (position === 1) throw new Error('Song is not missing');
+        return waitOn(playlistTrack(position));
+      });
+      const { result } = await renderNotFoundReview([onAlbum(0, 'Night Drive', 'The Artist'), onAlbum(1, 'Night Drive', 'The Artist'), onAlbum(2, 'Night Drive', 'The Artist')]);
+
+      await act(() => result.current.addToMusicBrainz([0, 1, 2], fakeTab()));
+
+      expect({
+        waiting: result.current.waiting.map((song) => song.position),
+        albums: result.current.notFoundAlbums.map((album) => ({ positions: album.songs.map((song) => song.position), error: album.error })),
+      }).toEqual({ waiting: [0, 2], albums: [{ positions: [1], error: 'Song 1: Song is not missing' }] });
+    });
+
+    it('marks an album with no Spotify track ids as having no Spotify album', async () => {
+      const { result } = await renderNotFoundReview([
+        onAlbum(0, 'Night Drive', 'The Artist', { spotifyTrackId: null, trackKey: 'local:zero' }),
+        onAlbum(1, 'Night Drive', 'The Artist', { spotifyTrackId: null, trackKey: 'local:one' }),
+      ]);
+
+      expect(result.current.notFoundAlbums.map((album) => album.hasNoSpotifyAlbum)).toEqual([true]);
+    });
+
+    it('keeps the album addable while one of its songs has a Spotify id', async () => {
+      const { result } = await renderNotFoundReview([
+        onAlbum(0, 'Night Drive', 'The Artist', { spotifyTrackId: null, trackKey: 'local:zero' }),
+        onAlbum(1, 'Night Drive', 'The Artist'),
+      ]);
+
+      expect(result.current.notFoundAlbums.map((album) => album.hasNoSpotifyAlbum)).toEqual([false]);
+    });
+
+    it('marks the whole album as updating while its songs start waiting', async () => {
+      getTrack.mockResolvedValue(spotifyTrackOn('album-x'));
+      startWaitMock.mockReturnValue(new Promise(() => {}));
+      const { result } = await renderNotFoundReview([onAlbum(0, 'Night Drive', 'The Artist'), onAlbum(1, 'Night Drive', 'The Artist')]);
+
+      act(() => void result.current.addToMusicBrainz([0, 1], fakeTab()));
+
+      await waitFor(() => expect(result.current.notFoundAlbums[0].isUpdatingWait).toBe(true));
+    });
   });
 
   describe('trying busy songs again by itself', () => {
