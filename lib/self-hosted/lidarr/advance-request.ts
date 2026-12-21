@@ -31,6 +31,12 @@ const ZERO_DURATION_MESSAGE = 'Album duration is 0'
 
 const DEFAULT_ATTENTION_REASON = 'Lidarr downloaded the release but could not import it'
 
+const RESUMED_STATES: ReadonlyMap<string, ReleaseRequestState> = new Map<string, ReleaseRequestState>([
+  ['downloading', 'downloading'],
+  ['importPending', 'importing'],
+  ['importing', 'importing'],
+])
+
 const IMPORT_FAILED_STATES = new Set(['importFailed', 'importBlocked'])
 
 const OUTCOME_EVENTS = new Set([
@@ -284,13 +290,12 @@ const advanceAttention = (
   if (isAlbumComplete(album)) return inLibrary(request, now)
 
   const queueItem = snapshot.queueByAlbum.get(albumId)
-  if (queueItem === undefined) {
-    return failedChanges(request, 'The download left the Lidarr queue without being imported', now)
-  }
-  if (hasImportFailed(queueItem)) return needsAttention(request, queueItem, now)
+  if (queueItem !== undefined && hasImportFailed(queueItem)) return needsAttention(request, queueItem, now)
 
-  const nextState = queueItem.trackedDownloadState === 'downloading' ? 'downloading' : 'importing'
-  return recheck(request, nextState, STATUS_CHECK_MS, now)
+  const resumedState = queueItem === undefined ? undefined : RESUMED_STATES.get(queueItem.trackedDownloadState)
+  return resumedState === undefined
+    ? failedChanges(request, 'The download left the Lidarr queue without being imported', now)
+    : recheck(request, resumedState, STATUS_CHECK_MS, now)
 }
 
 const remonitorArtist = async (
@@ -342,8 +347,9 @@ const decide = async (
  * the request to `needs-attention` with the record's id and status message, without counting an
  * attempt; it is never searched again automatically. While it needs attention, every file arriving
  * puts it in the library, a newer failing record replaces the stored one, a record Lidarr is
- * downloading or importing again moves it on, and the record leaving the queue without files fails
- * the attempt through `failedChanges`. Leaving `needs-attention` clears the record id and reason.
+ * downloading (`downloading`) or importing (`importPending`, `importing`) again moves it on, and
+ * the record leaving the queue without files, or in any other state, fails the attempt through
+ * `failedChanges`. Leaving `needs-attention` clears the record id and reason.
  *
  * When the album read shows its artist unmonitored, as Lidarr's refresh after adding an artist can
  * leave it, the artist is monitored again; a failure of that call that is not transient is ignored.

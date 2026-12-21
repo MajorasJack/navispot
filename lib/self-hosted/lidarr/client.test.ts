@@ -168,6 +168,64 @@ describe('createLidarrClient', () => {
     ])
   })
 
+  it('reads the first status message past a heading entry without messages', async () => {
+    stubFetch(
+      jsonResponse({
+        records: [
+          {
+            id: 41,
+            albumId: 1,
+            trackedDownloadState: 'importFailed',
+            statusMessages: [
+              { title: 'One or more tracks expected in this release were not imported or missing', messages: [] },
+              { title: 'TEETH - FILTH.flac', messages: ["Couldn't find similar album for [/data/slskd/TEETH - FILTH.flac]"] },
+              { title: 'TEETH - FILTH', messages: ['Has missing tracks'] },
+            ],
+          },
+        ],
+      }),
+    )
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toMatchObject([
+      { id: 41, statusMessage: "Couldn't find similar album for [/data/slskd/TEETH - FILTH.flac]" },
+    ])
+  })
+
+  it('reads the first status title when no status entry has a message', async () => {
+    stubFetch(
+      jsonResponse({
+        records: [
+          {
+            id: 42,
+            albumId: 1,
+            trackedDownloadState: 'importBlocked',
+            errorMessage: 'Disk full',
+            statusMessages: [
+              { title: '', messages: [''] },
+              { title: 'One or more tracks expected in this release were not imported or missing', messages: [] },
+            ],
+          },
+        ],
+      }),
+    )
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toMatchObject([
+      { id: 42, statusMessage: 'One or more tracks expected in this release were not imported or missing' },
+    ])
+  })
+
+  it('falls back to the error message when the status entries are malformed', async () => {
+    stubFetch(
+      jsonResponse({
+        records: [
+          { id: 43, albumId: 1, trackedDownloadState: 'importFailed', errorMessage: 'Disk full', statusMessages: [null, { messages: 'x' }] },
+        ],
+      }),
+    )
+
+    await expect(createLidarrClient(config).getQueue()).resolves.toMatchObject([{ id: 43, statusMessage: 'Disk full' }])
+  })
+
   it('reads the id and the normalised time a queue item was added', async () => {
     stubFetch(jsonResponse({ records: [{ id: 21, albumId: 1, trackedDownloadState: 'importFailed', added: '2026-12-20T10:15:00Z' }] }))
 

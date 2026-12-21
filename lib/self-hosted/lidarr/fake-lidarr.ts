@@ -24,7 +24,7 @@ export interface FakeLidarr {
   forgetCommands(): void
   /** Puts another download for the album in the queue, as a grab by hand in Lidarr does. */
   grabAgain(albumId: number): void
-  /** Marks the album's newest download as one Lidarr will not import, with the status message. */
+  /** Marks the album's newest download as one Lidarr will not import, with the status message. Throws not-found when the album has no download. */
   failImport(albumId: number, message: string | null): void
   /** Moves the album's downloads out of the queue and records that they were handed to import. */
   finishDownload(albumId: number): void
@@ -233,10 +233,11 @@ export const createFakeLidarr = ({ releases, now }: { releases: FakeRelease[]; n
     },
     failImport: (albumId, message): void => {
       const item = newestQueueItem(albumId)
-      if (item) {
-        item.trackedDownloadState = 'importFailed'
-        item.statusMessage = message
+      if (!item) {
+        throw notFound()
       }
+      item.trackedDownloadState = 'importFailed'
+      item.statusMessage = message
     },
     failSearch: (albumId): void => setLatestCommandStatus(albumId, 'failed'),
     forgetCommands: (): void => commands.clear(),

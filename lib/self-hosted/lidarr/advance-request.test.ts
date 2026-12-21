@@ -506,10 +506,24 @@ describe('advanceRequest', () => {
       })
     })
 
-    it('moves to importing and clears the attention once Lidarr is importing the download', async () => {
-      await expect(advance(needingAttention(), { queue: [queued('importing')] })).resolves.toMatchObject({
-        state: 'importing',
-        nextCheckAt: at(STATUS_CHECK_MS),
+    it.each(['importPending', 'importing'])(
+      'moves to importing and clears the attention once the download is %s',
+      async (trackedDownloadState) => {
+        await expect(advance(needingAttention(), { queue: [queued(trackedDownloadState)] })).resolves.toMatchObject({
+          state: 'importing',
+          nextCheckAt: at(STATUS_CHECK_MS),
+          queueItemId: null,
+          attentionReason: null,
+        })
+      },
+    )
+
+    it('fails with a retry and clears the attention when the download is left in another state', async () => {
+      await expect(advance(needingAttention(), { queue: [queued('failedPending')] })).resolves.toMatchObject({
+        state: 'failed',
+        attempts: 2,
+        nextCheckAt: at(RETRY_DELAYS_MS[1]),
+        lastError: 'The download left the Lidarr queue without being imported',
         queueItemId: null,
         attentionReason: null,
       })

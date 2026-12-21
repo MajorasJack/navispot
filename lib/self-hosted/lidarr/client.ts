@@ -54,7 +54,7 @@ interface RawQueueRecord {
   added?: unknown
   trackedDownloadState?: string
   errorMessage?: string
-  statusMessages?: { messages?: string[] }[]
+  statusMessages?: unknown
 }
 
 interface RawHistoryRecord {
@@ -133,6 +133,20 @@ const requireString = (value: unknown): string => {
 const hasAlbum = <T extends { albumId: unknown }>(record: T): record is T & { albumId: number } =>
   typeof record.albumId === 'number'
 
+const firstText = (values: unknown[]): string | undefined =>
+  values.find((value): value is string => typeof value === 'string' && value.trim() !== '')
+
+const toStatusMessage = ({ statusMessages, errorMessage }: RawQueueRecord): string | null => {
+  const entries = Array.isArray(statusMessages) ? statusMessages.filter(isRecord) : []
+
+  return (
+    firstText(entries.flatMap(({ messages }) => (Array.isArray(messages) ? messages : []))) ??
+    firstText(entries.map(({ title }) => title)) ??
+    firstText([errorMessage]) ??
+    null
+  )
+}
+
 const hasQueueItemId = <T extends { id: unknown }>(record: T): record is T & { id: number } =>
   typeof record.id === 'number'
 
@@ -168,7 +182,9 @@ const sleep = (durationMs: number): Promise<void> =>
  * retry a 5xx twice, after one then two seconds, as Lidarr's metadata server is often briefly busy. Unexpected response shapes are `bad-response`. Queue
  * and history records without a numeric album id, such as downloads Lidarr could not match to
  * an album, are skipped, as are queue records without a numeric id and history records without a
- * string event type or a valid date. A queue record's unparseable `added` time is read as null.
+ * string event type or a valid date. A queue record's unparseable `added` time is read as null, and
+ * its status message is the first non-empty message of any status entry, else the first non-empty
+ * entry title, else its error message: Lidarr often heads the entries with a title and no messages.
  * `removeQueueItem` blocklists the download's release, leaves it in the download client and does
  * not search again.
  */
@@ -305,7 +321,7 @@ export const createLidarrClient = (
           id: record.id,
           albumId: record.albumId,
           trackedDownloadState: record.trackedDownloadState ?? '',
-          statusMessage: record.statusMessages?.[0]?.messages?.[0] ?? record.errorMessage ?? null,
+          statusMessage: toStatusMessage(record),
           added: toTimestampOrNull(record.added),
         }))
     },
