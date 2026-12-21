@@ -13,6 +13,10 @@ export type RequestBodyParseResult =
   | { ok: true; spotifyPlaylistId: string; items: RequestItem[] }
   | { ok: false; error: string }
 
+export type WaitBodyParseResult =
+  | { ok: true; spotifyPlaylistId: string; position: number; mode: ReleaseMode }
+  | { ok: false; error: string }
+
 const RELEASE_MODES: readonly unknown[] = ['full-release', 'single'] satisfies ReleaseMode[]
 
 const REQUEST_ID_PATTERN = /^[1-9]\d*$/
@@ -117,3 +121,32 @@ export const parseRequestBody = (body: unknown): RequestBodyParseResult => {
  */
 export const parseRequestId = (value: string): number | null =>
   REQUEST_ID_PATTERN.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null
+
+/**
+ * Validates an untrusted body asking to wait for MusicBrainz to know one of a playlist's songs.
+ *
+ * Returns the playlist id, the track position and the release mode, or the first problem found as a message
+ * safe to return to the browser. The playlist id is at most 200 characters.
+ */
+export const parseWaitBody = (body: unknown): WaitBodyParseResult => {
+  const playlistError = playlistIdProblem(body)
+  if (playlistError !== null) return { ok: false, error: playlistError }
+
+  const { spotifyPlaylistId, position, mode } = body as { spotifyPlaylistId: string; position: unknown; mode: unknown }
+
+  if (!isPosition(position)) return { ok: false, error: 'position must be a track position' }
+  if (!isReleaseMode(mode)) return { ok: false, error: 'mode must be full-release or single' }
+
+  return { ok: true, spotifyPlaylistId, position, mode }
+}
+
+/**
+ * Reads a track key from a URL-encoded route segment, or returns null when it is empty or not valid encoding.
+ */
+export const parseTrackKey = (value: string): string | null => {
+  try {
+    return decodeURIComponent(value) || null
+  } catch {
+    return null
+  }
+}

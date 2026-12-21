@@ -1,3 +1,4 @@
+import type { ListedWait } from '@/lib/self-hosted/lidarr/wait-store';
 import { readServerError, SyncRequestError } from '@/lib/self-hosted/sync-client';
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
 import type {
@@ -24,15 +25,24 @@ export interface SubmittedRequests {
   linkedTracks: number;
 }
 
-const requestLidarrApi = async <T>(url: string, init: RequestInit, accessCode: string): Promise<T> => {
+export interface StartWaitBody {
+  spotifyPlaylistId: string;
+  position: number;
+  mode: ReleaseMode;
+}
+
+const sendLidarrApi = async (url: string, init: RequestInit, accessCode: string): Promise<Response> => {
   const response = await fetch(url, {
     ...init,
     headers: { ...(init.headers as Record<string, string>), [ACCESS_CODE_HEADER]: accessCode },
     cache: 'no-store',
   });
   if (!response.ok) throw new SyncRequestError(await readServerError(response), response.status);
-  return (await response.json()) as T;
+  return response;
 };
+
+const requestLidarrApi = async <T>(url: string, init: RequestInit, accessCode: string): Promise<T> =>
+  (await (await sendLidarrApi(url, init, accessCode)).json()) as T;
 
 const postJson = (body: unknown, signal: AbortSignal): RequestInit => ({
   method: 'POST',
@@ -114,3 +124,32 @@ export const tryDifferentDownload = (requestId: number, accessCode: string): Pro
  */
 export const stopRequest = (requestId: number, accessCode: string): Promise<ReleaseRequestSummary> =>
   postRequestAction(requestId, 'stop', accessCode);
+
+/**
+ * Lists every song waiting for MusicBrainz, earliest check first, with the playlist tracks still waiting on it.
+ *
+ * Rejects with an error holding the server's message on a non-2xx answer, such as 409 when Lidarr is not
+ * configured.
+ */
+export const fetchWaits = async (accessCode: string, signal: AbortSignal): Promise<ListedWait[]> =>
+  (await requestLidarrApi<{ waits: ListedWait[] }>('/api/sync/waits', { method: 'GET', signal }, accessCode)).waits;
+
+/**
+ * Asks the server to wait for MusicBrainz to know a missing song, in every playlist it sits in, and to
+ * request it once Lidarr can find it. Starting a wait again restarts it.
+ *
+ * Resolves with the wait. Rejects with an error holding the server's message on a non-2xx answer, such as
+ * 404 for an unknown song or 409 for a song that is not missing.
+ */
+export const startWait = async (body: StartWaitBody, accessCode: string, signal: AbortSignal): Promise<ListedWait> =>
+  (await requestLidarrApi<{ wait: ListedWait }>('/api/sync/waits', postJson(body, signal), accessCode)).wait;
+
+/**
+ * Asks the server to stop waiting for MusicBrainz to know a song, in every playlist it sits in.
+ *
+ * Rejects with an error holding the server's message on a non-2xx answer, such as 404 when the song is not
+ * waiting.
+ */
+export const cancelWait = async (trackKey: string, accessCode: string): Promise<void> => {
+  await sendLidarrApi(`/api/sync/waits/${encodeURIComponent(trackKey)}`, { method: 'DELETE' }, accessCode);
+};

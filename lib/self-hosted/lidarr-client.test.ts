@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fetchPlaylistTracks, resolveMissing, stopRequest, submitRequests, tryDifferentDownload } from './lidarr-client';
+import {
+  cancelWait,
+  fetchPlaylistTracks,
+  fetchWaits,
+  resolveMissing,
+  startWait,
+  stopRequest,
+  submitRequests,
+  tryDifferentDownload,
+} from './lidarr-client';
+import type { ListedWait } from './lidarr/wait-store';
 import { ACCESS_CODE_HEADER } from './types';
 import type { PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
 
@@ -45,6 +55,16 @@ const requestSummary: ReleaseRequestSummary = {
   lastError: null,
   trackCount: 1,
   playlistCount: 1,
+};
+
+const listedWait: ListedWait = {
+  trackKey: 'spotify:track:abc',
+  mode: 'single',
+  startedAt: '2026-12-18T10:00:00.000Z',
+  nextCheckAt: '2026-12-18T11:00:00.000Z',
+  checks: 0,
+  lastError: null,
+  tracks: [{ spotifyPlaylistId: 'playlist-1', position: 0, title: 'Song A', artists: ['Artist A'], spotifyTrackId: 'abc' }],
 };
 
 describe('lidarr-client', () => {
@@ -130,5 +150,45 @@ describe('lidarr-client', () => {
     fetchMock.mockResolvedValueOnce(new Response('gateway down', { status: 502 }));
 
     await expect(fetchPlaylistTracks('playlist-1', 'secret-code', signal)).rejects.toThrow('Sync request failed: 502');
+  });
+
+  it('fetches the waits with the access code', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ waits: [listedWait] }));
+
+    const waits = await fetchWaits('secret-code', signal);
+
+    expect(waits).toEqual([listedWait]);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([url, init.method, init.headers[ACCESS_CODE_HEADER]]).toEqual(['/api/sync/waits', 'GET', 'secret-code']);
+  });
+
+  it('posts a song to wait for and returns the wait', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ wait: listedWait }, 201));
+    const body = { spotifyPlaylistId: 'playlist-1', position: 0, mode: 'single' as const };
+
+    const wait = await startWait(body, 'secret-code', signal);
+
+    expect(wait).toEqual(listedWait);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([url, init.method, JSON.parse(init.body)]).toEqual(['/api/sync/waits', 'POST', body]);
+  });
+
+  it('deletes a wait by its URL-encoded track key', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await cancelWait('spotify:track:abc', 'secret-code');
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([url, init.method, init.headers[ACCESS_CODE_HEADER]]).toEqual([
+      '/api/sync/waits/spotify%3Atrack%3Aabc',
+      'DELETE',
+      'secret-code',
+    ]);
+  });
+
+  it('throws the server\'s error when the wait to cancel is not found', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Wait not found' }, 404));
+
+    await expect(cancelWait('spotify:track:abc', 'secret-code')).rejects.toThrow('Wait not found');
   });
 });

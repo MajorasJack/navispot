@@ -7,6 +7,8 @@ import {
   parseRequestBody,
   parseRequestId,
   parseResolveBody,
+  parseTrackKey,
+  parseWaitBody,
 } from './request-validation'
 
 const randomText = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
@@ -109,5 +111,52 @@ describe('parseRequestId', () => {
 
   it.each(['0', '-3', '1.5', 'abc', '', '01', '99999999999999999999'])('refuses %j', (value) => {
     expect(parseRequestId(value)).toBeNull()
+  })
+})
+
+describe('parseWaitBody', () => {
+  it('accepts a playlist, a position and a mode, dropping unknown fields', () => {
+    const spotifyPlaylistId = randomText('playlist')
+    const position = randomPosition()
+
+    expect(parseWaitBody({ spotifyPlaylistId, position, mode: 'single', extra: true })).toEqual({
+      ok: true,
+      spotifyPlaylistId,
+      position,
+      mode: 'single',
+    })
+  })
+
+  it('refuses a missing playlist id', () => {
+    expect(parseWaitBody({ position: randomPosition(), mode: 'single' })).toEqual({
+      ok: false,
+      error: 'spotifyPlaylistId is required',
+    })
+  })
+
+  it.each([1.5, -1, '3', null])('refuses the position %j', (position) => {
+    expect(parseWaitBody({ spotifyPlaylistId: randomText('playlist'), position, mode: 'single' })).toEqual({
+      ok: false,
+      error: 'position must be a track position',
+    })
+  })
+
+  it.each(['album', undefined])('refuses the mode %j', (mode) => {
+    expect(parseWaitBody({ spotifyPlaylistId: randomText('playlist'), position: randomPosition(), mode })).toEqual({
+      ok: false,
+      error: 'mode must be full-release or single',
+    })
+  })
+})
+
+describe('parseTrackKey', () => {
+  it('reads a URL-encoded track key', () => {
+    const trackKey = `spotify:track:${randomText('track')}`
+
+    expect(parseTrackKey(encodeURIComponent(trackKey))).toBe(trackKey)
+  })
+
+  it.each(['', '%E0%A4%A'])('refuses %j', (value) => {
+    expect(parseTrackKey(value)).toBeNull()
   })
 })

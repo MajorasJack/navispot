@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavidromeApiClient } from '@/lib/navidrome/client';
 import type { SelfHostedConfig } from './config';
 import { createRequestTick } from './lidarr/request-tick';
+import { createWaitTick } from './lidarr/wait-tick';
 import { createReconciler, type ReconcilerOptions } from './reconciler';
 import { getSelfHostedRuntime, startSelfHostedRuntime } from './runtime';
 import { DATABASE_FILE_NAME } from './store/database';
@@ -32,6 +33,11 @@ vi.mock('./lidarr/request-tick', async (importOriginal) => {
   return { ...actual, createRequestTick: vi.fn(actual.createRequestTick) };
 });
 
+vi.mock('./lidarr/wait-tick', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lidarr/wait-tick')>();
+  return { ...actual, createWaitTick: vi.fn(actual.createWaitTick) };
+});
+
 const RUNTIME_KEY = Symbol.for('navispot.selfHostedRuntime');
 
 const enabledConfig = (dataDir: string): SelfHostedConfig => ({
@@ -56,6 +62,7 @@ describe('startSelfHostedRuntime', () => {
     vi.mocked(createReconciler).mockClear();
     vi.mocked(createSyncTick).mockClear();
     vi.mocked(createRequestTick).mockClear();
+    vi.mocked(createWaitTick).mockClear();
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Navidrome is unreachable in tests')));
   });
 
@@ -198,5 +205,28 @@ describe('startSelfHostedRuntime', () => {
 
     await expect(runTick(new AbortController().signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(requestTick).not.toHaveBeenCalled();
+  });
+
+  it('runs the wait tick after the request tick, even when the request tick throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const tickOrder: string[] = [];
+    vi.mocked(createSyncTick).mockReturnValueOnce(async (): Promise<void> => undefined);
+    vi.mocked(createRequestTick).mockReturnValueOnce(async (): Promise<void> => {
+      tickOrder.push('request');
+      throw new Error('Lidarr is down');
+    });
+    vi.mocked(createWaitTick).mockReturnValueOnce(async (): Promise<void> => {
+      tickOrder.push('wait');
+    });
+
+    startSelfHostedRuntime(lidarrConfig(path.join(temporaryDirectory, 'data')));
+
+    await vi.waitFor(() => expect(tickOrder).toEqual(['request', 'wait']));
+  });
+
+  it('does not create the wait tick when Lidarr is not configured', () => {
+    startSelfHostedRuntime(enabledConfig(path.join(temporaryDirectory, 'data')));
+
+    expect(createWaitTick).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ import type { SelfHostedConfig } from './config';
 import { isAbortError } from './errors';
 import { createLidarrClient, type LidarrClient } from './lidarr/client';
 import { createRequestTick } from './lidarr/request-tick';
+import { createWaitTick } from './lidarr/wait-tick';
 import { createReconciler, RECONCILER_INTERVAL_MS, type Reconciler } from './reconciler';
 import { redactSecrets, selfHostedSecrets } from './redact';
 import { DATABASE_FILE_NAME, openDatabase } from './store/database';
@@ -67,7 +68,8 @@ export const getSelfHostedRuntime = (): SelfHostedRuntime | null => runtimeHolde
  * Starts the self-hosted runtime once per process: opens the store, builds the server's Navidrome
  * client (which logs in on its first request) and, when Lidarr is configured, its Lidarr client,
  * then starts the reconciler and wakes it to run a first tick. Each tick runs the playlist sync,
- * then the Lidarr request tick; a failure in one is logged and does not skip the other.
+ * then the Lidarr request tick, then the MusicBrainz wait tick; a failure in one is logged and does not
+ * skip the others.
  *
  * Returns null when self-hosted mode is off. When the store cannot be opened the runtime still
  * starts, with no database, Navidrome or Lidarr client or reconciler, and the reason in `storeError`.
@@ -92,7 +94,10 @@ export const startSelfHostedRuntime = (config: SelfHostedConfig): SelfHostedRunt
             [
               createSyncTick({ database, navidrome, secrets }),
               ...(config.lidarr
-                ? [createRequestTick({ database, lidarr, preferences: config.lidarr.preferences, secrets })]
+                ? [
+                    createRequestTick({ database, lidarr, preferences: config.lidarr.preferences, secrets }),
+                    createWaitTick({ database, lidarr, secrets }),
+                  ]
                 : []),
             ],
             reportTickError(config),
