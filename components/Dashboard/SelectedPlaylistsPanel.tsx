@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
 import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
 import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
@@ -46,6 +46,9 @@ const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: strin
 /** How long after warming up a playlist's review the panel waits before warming it up again. */
 const REVIEW_WARM_INTERVAL_MS = 2 * 60 * 1000
 
+/** How long the pointer must stay on a playlist's button before its review is warmed up. */
+const REVIEW_WARM_HOVER_MS = 250
+
 const statusColors = {
   exported: "bg-green-100 text-green-800 border-green-200",
   exporting: "bg-blue-100 text-blue-800 border-blue-200",
@@ -82,6 +85,25 @@ export function SelectedPlaylistsPanel({
     lastWarmedAtRef.current.set(spotifyPlaylistId, Date.now())
     warmReview(spotifyPlaylistId, serverSync.accessCode).catch((): void => undefined)
   }
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelHoverWarmUp = (): void => {
+    if (hoverTimerRef.current !== null) clearTimeout(hoverTimerRef.current)
+    hoverTimerRef.current = null
+  }
+  const warmUpReviewAfterHover = (spotifyPlaylistId: string): void => {
+    cancelHoverWarmUp()
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null
+      warmUpReview(spotifyPlaylistId)
+    }, REVIEW_WARM_HOVER_MS)
+  }
+  useEffect(() => {
+    if (!canFindMissingSongs) return
+    return (): void => {
+      if (hoverTimerRef.current !== null) clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+  }, [canFindMissingSongs])
   const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
   const markReviewedPlaylistRequested = useCallback(
     (): void =>
@@ -187,7 +209,8 @@ export function SelectedPlaylistsPanel({
                   {canFindMissingSongs && missingSongCount(playlist) > 0 && (
                     <button
                       type="button"
-                      onPointerEnter={() => warmUpReview(playlist.id)}
+                      onPointerEnter={() => warmUpReviewAfterHover(playlist.id)}
+                      onPointerLeave={cancelHoverWarmUp}
                       onFocus={() => warmUpReview(playlist.id)}
                       onClick={(event) => {
                         event.stopPropagation()

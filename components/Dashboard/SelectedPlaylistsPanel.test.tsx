@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SelectedPlaylistsPanel, type SelectedPlaylist } from './SelectedPlaylistsPanel';
 import type { ServerSyncAvailability } from '@/components/SelfHosted/useServerSync';
 import type { AttentionRequest, NeedsYouSummary, SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
@@ -236,18 +236,62 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
       );
 
     afterEach(() => {
+      vi.useRealTimers();
       vi.restoreAllMocks();
     });
 
-    it('warms up the playlist when the pointer enters its button', () => {
+    it('warms up the playlist once the pointer has stayed on its button for 250 ms', async () => {
+      vi.useFakeTimers();
       renderPanel([exportedRow()], selfHosted(authorisedLidarr));
 
       fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+      await act(() => vi.advanceTimersByTimeAsync(249));
+      const warmsBefore = warmCalls();
+      await act(() => vi.advanceTimersByTimeAsync(1));
 
-      expect(warmCalls()).toEqual([{ spotifyPlaylistId: 'playlist-1' }]);
+      expect({ warmsBefore, warmsAfter: warmCalls() }).toEqual({ warmsBefore: [], warmsAfter: [{ spotifyPlaylistId: 'playlist-1' }] });
     });
 
-    it('warms up the playlist when its button gets keyboard focus', () => {
+    it('does not warm up a playlist the pointer passes over in under 250 ms', async () => {
+      vi.useFakeTimers();
+      renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+      const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+
+      fireEvent.pointerEnter(button);
+      await act(() => vi.advanceTimersByTimeAsync(249));
+      fireEvent.pointerLeave(button);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(warmCalls()).toEqual([]);
+    });
+
+    it('warms up only the playlist the pointer stays on when it passes over others', async () => {
+      vi.useFakeTimers();
+      renderPanel([exportedRow(), exportedRow({ id: 'playlist-2', name: 'Commute', unmatched: 2 })], selfHosted(authorisedLidarr));
+      const passedOver = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+
+      fireEvent.pointerEnter(passedOver);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      fireEvent.pointerLeave(passedOver);
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 2 missing songs in Lidarr' }));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+
+      expect(warmCalls()).toEqual([{ spotifyPlaylistId: 'playlist-2' }]);
+    });
+
+    it('does not warm up after the panel unmounts while the pointer is waiting', async () => {
+      vi.useFakeTimers();
+      const { unmount } = renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+      unmount();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect({ warms: warmCalls(), timers: vi.getTimerCount() }).toEqual({ warms: [], timers: 0 });
+    });
+
+    it('warms up the playlist at once when its button gets keyboard focus', () => {
+      vi.useFakeTimers();
       renderPanel([exportedRow()], selfHosted(authorisedLidarr));
 
       fireEvent.focus(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
@@ -258,7 +302,7 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     it('sends the access code with the warm-up', () => {
       renderPanel([exportedRow()], selfHosted(authorisedLidarr));
 
-      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+      fireEvent.focus(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
 
       const [, init] = fetchMock.mock.calls.find(([url]) => url === '/api/sync/warm') ?? [];
       expect(init.headers['X-NaviSpot-Access-Code']).toBe('secret-code');
@@ -275,9 +319,9 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
       renderPanel([exportedRow()], selfHosted(authorisedLidarr));
       const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
 
-      fireEvent.pointerEnter(button);
       fireEvent.focus(button);
-      fireEvent.pointerEnter(button);
+      fireEvent.blur(button);
+      fireEvent.focus(button);
 
       expect(warmCalls()).toHaveLength(1);
     });
@@ -287,10 +331,11 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
       renderPanel([exportedRow()], selfHosted(authorisedLidarr));
       const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
-      fireEvent.pointerEnter(button);
+      fireEvent.focus(button);
+      fireEvent.blur(button);
       nowSpy.mockReturnValue(startedAt + 2 * 60 * 1000);
 
-      fireEvent.pointerEnter(button);
+      fireEvent.focus(button);
 
       expect(warmCalls()).toHaveLength(2);
     });
@@ -298,8 +343,8 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     it('throttles each playlist on its own', () => {
       renderPanel([exportedRow(), exportedRow({ id: 'playlist-2', name: 'Commute', unmatched: 2 })], selfHosted(authorisedLidarr));
 
-      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
-      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 2 missing songs in Lidarr' }));
+      fireEvent.focus(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+      fireEvent.focus(screen.getByRole('button', { name: 'Find 2 missing songs in Lidarr' }));
 
       expect(warmCalls()).toEqual([{ spotifyPlaylistId: 'playlist-1' }, { spotifyPlaylistId: 'playlist-2' }]);
     });
@@ -310,7 +355,7 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
       );
       renderPanel([exportedRow()], selfHosted(authorisedLidarr));
       const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
-      fireEvent.pointerEnter(button);
+      fireEvent.focus(button);
       await waitFor(() => expect(warmCalls()).toHaveLength(1));
 
       fireEvent.click(button);
@@ -318,9 +363,11 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
       expect(screen.getByRole('dialog', { name: 'Review Road Trip' })).toBeTruthy();
     });
 
-    it('does not warm up while finding missing songs is unavailable', async () => {
+    it('does not warm up when an export starts while the pointer is waiting', async () => {
+      vi.useFakeTimers();
       const { rerender } = renderWithIsExporting([exportedRow()], false);
-      const button = screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
       rerender(
         <SelectedPlaylistsPanel
           selectedPlaylists={[exportedRow()]}
@@ -333,11 +380,16 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
           serverSync={selfHosted(authorisedLidarr)}
         />,
       );
-
-      fireEvent.pointerEnter(button);
-      fireEvent.focus(button);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
 
       expect(warmCalls()).toEqual([]);
+    });
+
+    it('offers nothing to warm up while an export is running', async () => {
+      renderWithIsExporting([exportedRow()], true);
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      expect({ button: screen.queryByRole('button', { name: /missing songs? in Lidarr/ }), warms: warmCalls() }).toEqual({ button: null, warms: [] });
     });
   });
 });
