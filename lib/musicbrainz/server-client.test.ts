@@ -223,6 +223,30 @@ describe('musicbrainz server client', () => {
       expect(groups.get(firstIsrc)?.[0].firstReleaseDate).toBe('2006-05-01')
     })
 
+    it('maps secondary types and the release artist credit, falling back to the recording credit', async () => {
+      fetchMock.mockResolvedValue(
+        searchResponse([
+          {
+            ...recording([firstIsrc], [
+              { ...release({ id: 'group-lp', title: 'Let It Burn, Part Two LP', 'primary-type': 'Album' }) },
+              {
+                ...release({ id: 'group-va', title: 'Dubstep Hits', 'primary-type': 'Album', 'secondary-types': ['Compilation'] }),
+                'artist-credit': [{ name: 'Various Artists', joinphrase: '', artist: { name: 'Various Artists' } }],
+              },
+            ]),
+            'artist-credit': [{ name: 'Datsik', joinphrase: '', artist: { name: 'Datsik' } }],
+          },
+        ]),
+      )
+
+      const groups = await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+
+      expect(groups.get(firstIsrc)?.map(({ id, secondaryTypes, artistNames }) => ({ id, secondaryTypes, artistNames }))).toEqual([
+        { id: 'group-lp', secondaryTypes: undefined, artistNames: ['Datsik'] },
+        { id: 'group-va', secondaryTypes: ['Compilation'], artistNames: ['Various Artists'] },
+      ])
+    })
+
     it('omits an empty first release date', async () => {
       fetchMock.mockResolvedValue(
         searchResponse([recording([firstIsrc], [release({ id: 'g', title: 'A', 'primary-type': 'EP' }, '')])]),
@@ -702,8 +726,8 @@ describe('musicbrainz server client', () => {
       )
 
       await expect(client.searchReleaseGroupsByRecording('Disgracing', 'Song')).resolves.toEqual([
-        { id: 'group-ep', title: 'The EP', primaryType: 'EP', firstReleaseDate: '2021-05-01' },
-        { id: 'group-single', title: 'Song', primaryType: 'Single', firstReleaseDate: '2021-03-01' },
+        { id: 'group-ep', title: 'The EP', primaryType: 'EP', firstReleaseDate: '2021-05-01', artistNames: ['Disgracing'] },
+        { id: 'group-single', title: 'Song', primaryType: 'Single', firstReleaseDate: '2021-03-01', artistNames: ['Disgracing'] },
       ])
     })
 

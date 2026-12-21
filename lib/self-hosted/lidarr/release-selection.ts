@@ -6,6 +6,7 @@ import {
   normalizeArtistName,
   stripTitleSuffix,
 } from '@/lib/matching/fuzzy'
+import { isSameNameStrictly } from './strict-name'
 import type { LidarrAlbum, SongToResolve } from './types'
 
 const MINIMUM_SIMILARITY = 0.6
@@ -170,6 +171,54 @@ export const pickLidarrAlbum = (
   )
 
   return selection && { album: selection.source, fellBackToAlbum: selection.fellBackToAlbum }
+}
+
+const NON_STUDIO_SECONDARY_TYPES = new Set(['dj-mix', 'live', 'remix', 'mixtape/street', 'demo'])
+const FULL_RELEASE_RANKS: Record<string, number> = { Album: 0, EP: 1, Single: 2 }
+const SINGLE_RANKS: Record<string, number> = { Single: 0, EP: 1 }
+
+const hasSecondaryType = (group: MbReleaseGroup, isMatch: (type: string) => boolean): boolean =>
+  (group.secondaryTypes ?? []).some((type) => isMatch(type.toLowerCase()))
+
+const earliestByRank = (groups: MbReleaseGroup[], ranks: Record<string, number>): MbReleaseGroup | undefined =>
+  groups
+    .filter(({ primaryType }) => primaryType !== null && ranks[primaryType] !== undefined)
+    .sort(
+      (first, second) =>
+        ranks[first.primaryType ?? ''] - ranks[second.primaryType ?? ''] ||
+        compareDates(first.firstReleaseDate, second.firstReleaseDate),
+    )[0]
+
+/**
+ * Picks a release group for an ISRC whose groups all failed the title rule of `pickReleaseGroup`. An ISRC
+ * names the exact recording, so the artist's own release is trusted even when its title differs from the
+ * song's album. Only groups credited to the song's artist (compared strictly) are considered, never a
+ * compilation, and DJ-mix, live, remix, mixtape or demo releases only when no studio release is left.
+ * A full release prefers an album, then an EP, then a single; single mode prefers a single, then an EP,
+ * and falls back to an album. Ties go to the earliest first release.
+ */
+export const pickIsrcFallbackGroup = (
+  groups: MbReleaseGroup[],
+  song: SongToResolve,
+): { group: MbReleaseGroup; fellBackToAlbum: boolean } | null => {
+  const candidates = groups.filter(
+    (group) =>
+      (group.artistNames ?? []).some((name) => isSameNameStrictly(name, song.artist)) &&
+      !hasSecondaryType(group, (type) => type === 'compilation'),
+  )
+  const studio = candidates.filter((group) => !hasSecondaryType(group, (type) => NON_STUDIO_SECONDARY_TYPES.has(type)))
+  const pool = studio.length > 0 ? studio : candidates
+
+  if (song.mode === 'single') {
+    const single = earliestByRank(pool, SINGLE_RANKS)
+    if (single) return { group: single, fellBackToAlbum: false }
+
+    const album = earliestByRank(pool, { Album: 0 })
+    return album ? { group: album, fellBackToAlbum: true } : null
+  }
+
+  const fullRelease = earliestByRank(pool, FULL_RELEASE_RANKS)
+  return fullRelease ? { group: fullRelease, fellBackToAlbum: false } : null
 }
 
 export type SearchStage = 'single' | 'album-fallback' | 'full-release'

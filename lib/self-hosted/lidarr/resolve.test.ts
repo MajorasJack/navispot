@@ -499,6 +499,42 @@ describe('resolveSong after a failed ISRC lookup', () => {
   })
 })
 
+describe('resolveSong ISRC fallback to the artist release', () => {
+  const datsikSong = buildSong({ isrc: 'USYBL1300902', artist: 'Datsik', album: 'Let It Burn', title: 'Scum' })
+  const partTwo = buildGroup({ id: 'part-two', title: 'Let It Burn, Part Two LP', primaryType: 'Album', firstReleaseDate: '2013-06-04', artistNames: ['Datsik'] })
+  const compilation = buildGroup({
+    id: 'compilation',
+    title: 'Bass Nation',
+    primaryType: 'Album',
+    firstReleaseDate: '2013-01-01',
+    secondaryTypes: ['Compilation'],
+    artistNames: ['Various Artists'],
+  })
+  const lidarrAlbumFor = (group: MbReleaseGroup): LidarrAlbum =>
+    buildAlbum({ title: group.title, foreignAlbumId: group.id, artist: { artistName: 'Datsik', foreignArtistId: 'datsik' } })
+
+  it("picks the artist's album when no ISRC release group title matches the song's album", async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> =>
+      [partTwo, compilation].filter(({ id }) => term === `lidarr:${id}`).map(lidarrAlbumFor),
+    )
+
+    const result = await resolveSong(datsikSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn().mockResolvedValue([compilation, partTwo]) })
+
+    expect(result).toMatchObject({ foundBy: 'isrc', release: { foreignAlbumId: 'part-two' } })
+  })
+
+  it('does not use the fallback for groups from the recording search', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => (term === 'lidarr:part-two' ? [lidarrAlbumFor(partTwo)] : []))
+
+    const result = await resolveSong(
+      { ...datsikSong, isrc: undefined },
+      { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn(), searchRecordings: vi.fn().mockResolvedValue([partTwo]) },
+    )
+
+    expect(result.release).toBeNull()
+  })
+})
+
 describe('resolveSong recording search failures', () => {
   const song = buildSong({ isrc: undefined, artist: 'Disgracing', album: 'Abyss', title: 'Hollow' })
 

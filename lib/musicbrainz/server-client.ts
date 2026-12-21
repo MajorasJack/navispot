@@ -8,20 +8,28 @@ export interface MbReleaseGroup {
   title: string
   primaryType: 'Album' | 'Single' | 'EP' | 'Other' | null
   firstReleaseDate?: string
+  /** MusicBrainz secondary types such as Compilation or Live, when it has any. */
+  secondaryTypes?: string[]
+  /** Names credited on the group's releases (or their recordings when a release has no credit of its own). */
+  artistNames?: string[]
 }
+
+type MbArtistCredit = { name?: string; joinphrase?: string; artist?: { name?: string } }[]
 
 interface MbRecordingSearchResponse {
   count?: number
   recordings?: {
     title?: string
     isrcs?: string[]
-    'artist-credit'?: { name?: string; joinphrase?: string; artist?: { name?: string } }[]
+    'artist-credit'?: MbArtistCredit
     releases?: {
       date?: string | null
+      'artist-credit'?: MbArtistCredit
       'release-group'?: {
         id: string
         title: string
         'primary-type'?: string | null
+        'secondary-types'?: string[] | null
       }
     }[]
   }[]
@@ -223,22 +231,29 @@ const searchRecordings = async (isrcs: string[], signal?: AbortSignal): Promise<
   return recordings
 }
 
+const creditedNames = (credit: MbArtistCredit): string[] =>
+  credit.flatMap(({ name, artist }) => [name ?? '', artist?.name ?? '']).filter((name) => name.trim() !== '')
+
 const mergeReleaseGroups = (groups: Map<string, MbReleaseGroup>, recording: MbRecording): void => {
-  for (const { date, 'release-group': group } of recording.releases ?? []) {
+  for (const { date, 'artist-credit': releaseCredit, 'release-group': group } of recording.releases ?? []) {
     if (!group) {
       continue
     }
+    const secondaryTypes = group['secondary-types'] ?? []
     const existing = groups.get(group.id) ?? {
       id: group.id,
       title: group.title,
       primaryType: toPrimaryType(group['primary-type']),
+      ...(secondaryTypes.length > 0 ? { secondaryTypes } : {}),
     }
-    groups.set(
-      group.id,
-      date && (!existing.firstReleaseDate || date < existing.firstReleaseDate)
-        ? { ...existing, firstReleaseDate: date }
-        : existing,
-    )
+    const artistNames = [
+      ...new Set([...(existing.artistNames ?? []), ...creditedNames(releaseCredit ?? recording['artist-credit'] ?? [])]),
+    ]
+    groups.set(group.id, {
+      ...existing,
+      ...(date && (!existing.firstReleaseDate || date < existing.firstReleaseDate) ? { firstReleaseDate: date } : {}),
+      ...(artistNames.length > 0 ? { artistNames } : {}),
+    })
   }
 }
 

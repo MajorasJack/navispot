@@ -1,6 +1,12 @@
 import 'server-only'
 import { MusicBrainzError, normaliseIsrc, type MbReleaseGroup } from '@/lib/musicbrainz/server-client'
-import { buildSearchTerms, pickLidarrAlbum, pickReleaseGroup, type SearchStage } from './release-selection'
+import {
+  buildSearchTerms,
+  pickIsrcFallbackGroup,
+  pickLidarrAlbum,
+  pickReleaseGroup,
+  type SearchStage,
+} from './release-selection'
 import {
   LidarrError,
   type LidarrAlbum,
@@ -101,12 +107,17 @@ const failureFor = (error: unknown): Failure => {
   return permanent(UNEXPECTED_RESPONSE_MESSAGE)
 }
 
+type GroupPicker = typeof pickReleaseGroup
+
+const pickIsrcGroup: GroupPicker = (groups, song) => pickReleaseGroup(groups, song) ?? pickIsrcFallbackGroup(groups, song)
+
 const findByReleaseGroup = async (
   groups: MbReleaseGroup[],
   song: SongToResolve,
   { lidarr, signal }: ResolverDependencies,
+  pickGroup: GroupPicker = pickReleaseGroup,
 ): Promise<Found | null> => {
-  const selection = pickReleaseGroup(groups, song)
+  const selection = pickGroup(groups, song)
   if (!selection) return null
 
   const album = (await lidarr.lookupAlbums(`lidarr:${selection.group.id}`, signal)).find(
@@ -121,7 +132,8 @@ const isTemporary = (error: unknown): boolean => failureFor(error).errorKind ===
 /**
  * Looks the song up by its ISRC. A temporary failure (MusicBrainz or Lidarr busy) does not stop the
  * later stages, so it is returned for reporting when they find nothing either; any other failure
- * counts as no match.
+ * counts as no match. When no group's title matches, the artist's own release is used, as chosen by
+ * `pickIsrcFallbackGroup`.
  */
 const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencies): Promise<StageOutcome> => {
   const { lookupIsrc, signal } = dependencies
@@ -142,7 +154,7 @@ const findByIsrc = async (song: SongToResolve, dependencies: ResolverDependencie
   const { groups } = lookup
 
   try {
-    return { found: await findByReleaseGroup(groups, song, dependencies) }
+    return { found: await findByReleaseGroup(groups, song, dependencies, pickIsrcGroup) }
   } catch (failure) {
     if (signal?.aborted) throw failure
     return isTemporary(failure) ? { found: null, temporaryFailure: failure } : { found: null }

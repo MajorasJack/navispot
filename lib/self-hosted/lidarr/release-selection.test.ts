@@ -5,6 +5,7 @@ import {
   buildSearchTerms,
   cleanSearchTitle,
   normaliseTitle,
+  pickIsrcFallbackGroup,
   pickLidarrAlbum,
   pickReleaseGroup,
 } from './release-selection'
@@ -165,6 +166,71 @@ describe('pickReleaseGroup', () => {
     const result = pickReleaseGroup(groups, buildSong({ mode: 'single', title: 'Without U ft. Example & Other' }))
 
     expect(result?.group.id).toBe('single')
+  })
+})
+
+describe('pickIsrcFallbackGroup', () => {
+  const randomName = (prefix: string): string => `${prefix} ${Math.random().toString(36).slice(2)}`
+  const artist = randomName('Artist')
+  const song = buildSong({ artist, album: randomName('Album'), title: randomName('Song') })
+  const group = (id: string, overrides: Partial<MbReleaseGroup> = {}): MbReleaseGroup =>
+    buildGroup({ id, title: randomName('Release'), artistNames: [artist], ...overrides })
+
+  it("picks the artist's own album over a compilation, even an earlier one credited to the artist", () => {
+    const groups = [
+      group('compilation', { secondaryTypes: ['Compilation'], firstReleaseDate: '2010-01-01' }),
+      group('various', { secondaryTypes: ['Compilation'], artistNames: ['Various Artists'] }),
+      group('own-album', { firstReleaseDate: '2013-06-01' }),
+    ]
+
+    expect(pickIsrcFallbackGroup(groups, song)).toEqual({ group: groups[2], fellBackToAlbum: false })
+  })
+
+  it('finds nothing when only compilations carry the recording', () => {
+    const groups = [group('compilation', { secondaryTypes: ['Compilation'] }), group('various', { secondaryTypes: ['Compilation'] })]
+
+    expect(pickIsrcFallbackGroup(groups, song)).toBeNull()
+  })
+
+  it('finds nothing when the release is credited to another artist', () => {
+    expect(pickIsrcFallbackGroup([group('other', { artistNames: [randomName('Other')] })], song)).toBeNull()
+  })
+
+  it('finds nothing for a release without an artist credit', () => {
+    expect(pickIsrcFallbackGroup([group('uncredited', { artistNames: undefined })], song)).toBeNull()
+  })
+
+  it('prefers an album, then an EP, then a single for a full release, earliest first', () => {
+    const groups = [
+      group('single', { primaryType: 'Single', firstReleaseDate: '2010-01-01' }),
+      group('ep', { primaryType: 'EP', firstReleaseDate: '2011-01-01' }),
+      group('later-album', { firstReleaseDate: '2014-01-01' }),
+      group('earlier-album', { firstReleaseDate: '2012-01-01' }),
+    ]
+
+    expect(pickIsrcFallbackGroup(groups, song)?.group.id).toBe('earlier-album')
+  })
+
+  it('prefers a studio release over a live one', () => {
+    const groups = [group('live', { secondaryTypes: ['Live'], firstReleaseDate: '2010-01-01' }), group('studio', { primaryType: 'EP' })]
+
+    expect(pickIsrcFallbackGroup(groups, song)?.group.id).toBe('studio')
+  })
+
+  it('takes a live release when there is no studio one', () => {
+    expect(pickIsrcFallbackGroup([group('live', { secondaryTypes: ['Live'] })], song)?.group.id).toBe('live')
+  })
+
+  it('prefers a single in single mode', () => {
+    const groups = [group('album', { firstReleaseDate: '2010-01-01' }), group('single', { primaryType: 'Single' })]
+
+    expect(pickIsrcFallbackGroup(groups, { ...song, mode: 'single' })).toEqual({ group: groups[1], fellBackToAlbum: false })
+  })
+
+  it('falls back to the album in single mode', () => {
+    const groups = [group('album')]
+
+    expect(pickIsrcFallbackGroup(groups, { ...song, mode: 'single' })).toEqual({ group: groups[0], fellBackToAlbum: true })
   })
 })
 
