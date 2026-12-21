@@ -2,7 +2,7 @@ import 'server-only'
 import { lookupReleaseGroupsByIsrcs, searchReleaseGroupsByRecording } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseMode, ResolvedTrack } from '@/lib/self-hosted/sync/types'
-import { artistClashMessage, findArtistNameClash } from './artist-clash'
+import { artistClashMessage, findArtistNameClash, findNewArtistClashes, newArtistClashMessage } from './artist-clash'
 import type { LidarrClient } from './client'
 import { prefetchIsrcLookup, resolveSong, type RecordingSearch } from './resolve'
 import { isAlbumComplete } from './start-request'
@@ -100,22 +100,30 @@ const listArtistsIfNeeded = async (
       })
     : []
 
-const blockedReasonFor = (result: ResolveResult, lookup: RememberingLookup, artists: LidarrArtist[]): string | undefined => {
-  if (!result.release || !addsNewArtist(result, lookup)) return undefined
-  const clash = findArtistNameClash(artists, result.release)
+interface ArtistChecks {
+  artists: LidarrArtist[]
+  newArtistClashes: Set<string>
+}
 
-  return clash && artistClashMessage(clash.artistName)
+const blockedReasonFor = (result: ResolveResult, lookup: RememberingLookup, checks: ArtistChecks): string | undefined => {
+  if (!result.release || !addsNewArtist(result, lookup)) return undefined
+  const clash = findArtistNameClash(checks.artists, result.release)
+  if (clash) return artistClashMessage(clash.artistName)
+
+  return checks.newArtistClashes.has(result.release.foreignArtistId)
+    ? newArtistClashMessage(result.release.artistName)
+    : undefined
 }
 
 const toResolvedTrack = (
   result: ResolveResult,
   lookup: RememberingLookup,
-  artists: LidarrArtist[],
+  checks: ArtistChecks,
 ): ResolvedTrack => {
   const { key, release, foundBy, fellBackToAlbum, error, errorKind } = result
   const album = release ? lookup.albumFor(release.foreignAlbumId) : undefined
   const inLidarr = release?.lidarrAlbumId !== undefined
-  const blockedReason = blockedReasonFor(result, lookup, artists)
+  const blockedReason = blockedReasonFor(result, lookup, checks)
 
   return {
     position: Number(key),
@@ -143,7 +151,8 @@ const toResolvedTrack = (
  * falling back to a text search, and last by a MusicBrainz recording search for artists Lidarr's text search
  * has not indexed. Songs are resolved a few at a time and share Lidarr searches for the same
  * term. A song that fails carries its error without failing the others. A release that would add an artist
- * whose name a different Lidarr artist already has carries a `blockedReason`. Results keep the order of `tracks`.
+ * whose name a different Lidarr artist, or a different new artist of another release here, already has carries
+ * a `blockedReason`. Results keep the order of `tracks`.
  * Every Lidarr and MusicBrainz call gets `signal`, and an abort rejects instead of failing songs.
  */
 export const resolveTracks = async (
@@ -162,6 +171,9 @@ export const resolveTracks = async (
 
   const results = await mapWithConcurrency(songs, RESOLVE_CONCURRENCY, (song) => resolveSong(song, dependencies))
   const artists = await listArtistsIfNeeded(lidarr, results, lookup, signal)
+  const newArtistClashes = findNewArtistClashes(
+    results.flatMap((result) => (result.release && addsNewArtist(result, lookup) ? [result.release] : [])),
+  )
 
-  return results.map((result) => toResolvedTrack(result, lookup, artists))
+  return results.map((result) => toResolvedTrack(result, lookup, { artists, newArtistClashes }))
 }

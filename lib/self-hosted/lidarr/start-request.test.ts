@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { LidarrAddPreferences } from '@/lib/self-hosted/config'
 import type { AddTarget, LidarrAddOptions, LidarrClient } from './client'
 import type { StoredRequest } from './request-store'
+import { createFakeLidarr as createSimulatedLidarr } from './fake-lidarr'
 import { startRequest } from './start-request'
 import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
@@ -207,6 +208,26 @@ describe('startRequest', () => {
         },
         added: [],
       })
+    })
+
+    it('gives up on a second artist of the same name added just after the first', async () => {
+      const artistName = `Artist ${Math.random().toString(36).slice(2)}`
+      const releases = ['first', 'second'].map((label) => ({
+        foreignAlbumId: `mb-${label}-${Math.random().toString(36).slice(2)}`,
+        title: `${label} album`,
+        artistName,
+        trackCount: 10,
+      }))
+      const simulated = createSimulatedLidarr({ releases, now: () => now })
+      const requestFor = (foreignAlbumId: string): StoredRequest => buildRequest({ foreignAlbumId, artistName })
+
+      const firstOutcome = await startRequest(simulated.client, requestFor(releases[0].foreignAlbumId), noPreferences, new AbortController().signal)
+      const secondOutcome = await startRequest(simulated.client, requestFor(releases[1].foreignAlbumId), noPreferences, new AbortController().signal)
+
+      expect([firstOutcome.kind, secondOutcome]).toEqual([
+        'searching',
+        { kind: 'blocked', message: `Lidarr already has a different artist called "${artistName}"; adding another would block its imports` },
+      ])
     })
 
     it('adds the album when the only artist of that name in Lidarr is the same artist', async () => {

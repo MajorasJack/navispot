@@ -274,6 +274,24 @@ describe('resolveTracks', () => {
       )
     })
 
+    it('marks both releases as blocked when two different new artists share a name', async () => {
+      const tracks = [buildTrack(0), buildTrack(1)]
+      const sharedName = randomText('Shared Artist')
+      const albums = tracks.map((track) => albumFor(track, { artist: { artistName: sharedName, foreignArtistId: randomText('artist-id') } }))
+      const lookupAlbums = vi.fn(async (term: string) => albums.filter((_, index) => term.includes(tracks[index].album)))
+
+      const results = await resolveTracks(
+        { lidarr: { lookupAlbums, listArtists: vi.fn().mockResolvedValue([]) }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        tracks.map((track) => ({ ...track, artists: [sharedName] })),
+        'full-release',
+      )
+
+      expect(results.map((result) => result.release?.blockedReason)).toEqual([
+        `Another release here is by a different artist called "${sharedName}"; requesting both would block Lidarr's imports`,
+        `Another release here is by a different artist called "${sharedName}"; requesting both would block Lidarr's imports`,
+      ])
+    })
+
     it('does not list the artists when every release has its artist in Lidarr', async () => {
       const track = buildTrack(0)
       const album = albumFor(track)
