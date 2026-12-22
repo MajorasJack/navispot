@@ -239,7 +239,8 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * of the first of them; the server only offers a release Lidarr's lookup knows, with the usual checks, so a
  * picked release becomes an ordinary row (ticked unless blocked, downloaded or waiting for import). Songs it
  * could not be picked for stay as they were, and the reason is the resolved value; a failed request resolves
- * with its message. Neither sets `error`. `isPicking` is true while any pick is being resolved.
+ * with its message. Neither sets `error`. `isPicking` is true while any pick is being resolved,
+ * and an aborted pick (the review reloading or closing) stops counting too.
  * `submit` sends the ticked rows' songs and resolves with the request ids and how many songs the server
  * linked to them, or null on failure with the server's message in `error`. Unmounting aborts every request in flight.
  */
@@ -639,7 +640,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         noteFailure(pickError)
         return describeError(pickError)
       } finally {
-        if (!signal.aborted) setPickingCount((count) => count - 1)
+        setPickingCount((count) => count - 1)
       }
     },
     [modes, spotifyPlaylistId, accessCode, noteFailure],

@@ -922,6 +922,28 @@ describe('LidarrReviewDialog', () => {
       expect((screen.getByRole('button', { name: 'Request 2 releases' }) as HTMLButtonElement).disabled).toBe(false);
     });
 
+    it('enables the request button again once the review reloads with a new code during a pick', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0), irateTrack(1, 'Burning Bridges')]);
+      resolveMock.mockImplementation(async ({ positions, foreignAlbumId }, _accessCode, signal) =>
+        foreignAlbumId !== undefined
+          ? new Promise<ResolvedTrack[]>((_, reject) => signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
+          : positions.map((position) => (position === 0 ? resolvedOn(0, 'found-album') : unresolved(position, 'No release found'))),
+      );
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      const dialogWith = (accessCode: string) => (
+        <LidarrReviewDialog spotifyPlaylistId="playlist-1" playlistName="Road Trip" accessCode={accessCode} spotify={{ getTrack }} onClose={onClose} />
+      );
+      const { rerender } = render(dialogWith('secret-code'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+      await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Request 1 release' }) as HTMLButtonElement).disabled).toBe(true));
+
+      rerender(dialogWith('new-code'));
+
+      await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Request 1 release' }) as HTMLButtonElement).disabled).toBe(false));
+    });
+
     it('leaves a search opened while an earlier pick was resolving open when that pick finishes', async () => {
       fetchTracksMock.mockResolvedValue([irateTrack(0, 'Burning Bridges'), playlistTrack(1)]);
       const pick = deferredPick();
