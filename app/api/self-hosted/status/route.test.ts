@@ -174,7 +174,7 @@ describe('GET /api/self-hosted/status', () => {
     expect((await response.json()).checks.store).toEqual({ ok: false, error: storeError });
   });
 
-  it('returns enabled true without checks for a right code from a locked client', async () => {
+  it('reports the lockout without checks for a right code from a locked client', async () => {
     const runtime = buildRuntime();
     getSelfHostedRuntime.mockReturnValue(runtime);
     const clientAddress = randomText('client');
@@ -184,8 +184,30 @@ describe('GET /api/self-hosted/status', () => {
 
     const response = await GET(statusRequest(runtime.config.accessCode, clientAddress));
 
-    expect(await response.json()).toEqual({ enabled: true });
+    expect(await response.json()).toEqual({ enabled: true, locked: true, retryAfterSeconds: 900 });
     expect(checkNavidrome).not.toHaveBeenCalled();
+  });
+
+  it('reports the lockout to a locked client that sends no code', async () => {
+    getSelfHostedRuntime.mockReturnValue(buildRuntime());
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await GET(statusRequest(randomText('wrong-code')));
+    }
+
+    const response = await GET(statusRequest());
+
+    expect(await response.json()).toEqual({ enabled: true, locked: true, retryAfterSeconds: 900 });
+  });
+
+  it('does not report a lockout after fewer wrong codes than the limit', async () => {
+    getSelfHostedRuntime.mockReturnValue(buildRuntime());
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      await GET(statusRequest(randomText('wrong-code')));
+    }
+
+    const response = await GET(statusRequest(randomText('wrong-code')));
+
+    expect(await response.json()).toEqual({ enabled: true });
   });
 
   it('never includes secrets in the response body', async () => {

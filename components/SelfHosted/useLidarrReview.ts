@@ -101,6 +101,10 @@ export interface LidarrReview {
   isRetrying: boolean
   /** True from when the review schedules its one automatic retry of the busy songs until that retry ends. */
   isRetryingAutomatically: boolean
+  /** True once the server has refused the access code (401) or locked it out (429) during this review. */
+  isCodeRefused: boolean
+  /** True while a release the user picked is being resolved. */
+  isPicking: boolean
   tickedCount: number
   toggleRow: (foreignAlbumId: string) => void
   switchMode: (foreignAlbumId: string, mode: ReleaseMode) => Promise<void>
@@ -211,7 +215,9 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * its songs are `busy` when the failure may pass (a 5xx, 408 or dropped connection) and otherwise listed with
  * the error; a refused or rate-limited access code stops the look-up, lists every song not yet looked up with
  * the error and shows it in `error`. `retryBusy` likewise carries on past a failed batch, showing the last
- * failure in `error`. When the first look-up leaves songs busy, the review
+ * failure in `error`. Once the server refuses or locks out the access code in any request of the review,
+ * `isCodeRefused` is set and the busy songs are not tried again, by hand or by themselves, so a refused code
+ * is not sent again. When the first look-up leaves songs busy and the code was not refused, the review
  * waits `AUTO_RETRY_DELAY_MS` and runs `retryBusy` once by itself, with `isRetryingAutomatically` set from the
  * wait until that retry ends; pressing `retryBusy` during the wait replaces the automatic retry, and unmounting
  * cancels it. Other songs with no release are listed in `notFound`, or
@@ -233,7 +239,7 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * of the first of them; the server only offers a release Lidarr's lookup knows, with the usual checks, so a
  * picked release becomes an ordinary row (ticked unless blocked, downloaded or waiting for import). Songs it
  * could not be picked for stay as they were, and the reason is the resolved value; a failed request resolves
- * with its message. Neither sets `error`.
+ * with its message. Neither sets `error`. `isPicking` is true while any pick is being resolved.
  * `submit` sends the ticked rows' songs and resolves with the request ids and how many songs the server
  * linked to them, or null on failure with the server's message in `error`. Unmounting aborts every request in flight.
  */
@@ -253,13 +259,23 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
   const [albumlessPositions, setAlbumlessPositions] = useState<ReadonlySet<number>>(new Set())
   const [updatingWaitPositions, setUpdatingWaitPositions] = useState<ReadonlySet<number>>(new Set())
   const [waitErrors, setWaitErrors] = useState<ReadonlyMap<number, string>>(new Map())
+  const [refusedAccessCode, setRefusedAccessCode] = useState<string | null>(null)
+  const [pickingCount, setPickingCount] = useState<number>(0)
+  const isCodeRefusedRef = useRef<boolean>(false)
   const controllerRef = useRef<AbortController>(new AbortController())
   const autoRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const resolveBusyAgainRef = useRef<() => Promise<void>>(async (): Promise<void> => undefined)
 
+  const noteFailure = useCallback((failure: unknown): void => {
+    if (!isAuthFailure(failure)) return
+    isCodeRefusedRef.current = true
+    setRefusedAccessCode(accessCode)
+  }, [accessCode])
+
   useEffect(() => {
     const controller = new AbortController()
     controllerRef.current = controller
+    isCodeRefusedRef.current = false
 
     const scheduleAutoRetry = (): void => {
       setIsRetryingAutomatically(true)
@@ -299,6 +315,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
           } catch (batchError) {
             if (controller.signal.aborted) throw batchError
             if (isAuthFailure(batchError)) {
+              noteFailure(batchError)
               const unresolved = failedBatch(batches.slice(batchIndex).flat(), batchError)
               setResults((current) => withResults(current, unresolved))
               setProgress((current) => ({ ...current, done: current.total }))
@@ -311,9 +328,10 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
           setResults((current) => withResults(current, resolved))
           setProgress((current) => ({ ...current, done: current.done + positions.length }))
         }
-        if ([...resolvedSoFar.values()].some(isTemporaryFailure)) scheduleAutoRetry()
+        if (!isCodeRefusedRef.current && [...resolvedSoFar.values()].some(isTemporaryFailure)) scheduleAutoRetry()
       } catch (loadError) {
         if (controller.signal.aborted) return
+        noteFailure(loadError)
         setError(describeError(loadError))
       }
       if (!controller.signal.aborted) setPhase("ready")
@@ -325,7 +343,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
       if (autoRetryTimerRef.current !== null) clearTimeout(autoRetryTimerRef.current)
       autoRetryTimerRef.current = null
     }
-  }, [spotifyPlaylistId, accessCode])
+  }, [spotifyPlaylistId, accessCode, noteFailure])
 
   const songFor = useCallback(
     (position: number): ReviewSong =>
@@ -408,6 +426,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
   )
 
   const resolveBusyAgain = useCallback(async (): Promise<void> => {
+    if (isCodeRefusedRef.current) return
     const { signal } = controllerRef.current
     const positionsByMode = busy.reduce(
       (grouped, { position }) => grouped.set(modeOf(modes, position), [...(grouped.get(modeOf(modes, position)) ?? []), position]),
@@ -426,6 +445,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
           } catch (batchError) {
             if (signal.aborted) return
             lastFailure = batchError
+            noteFailure(batchError)
             if (isAuthFailure(batchError)) break retrying
           }
         }
@@ -434,7 +454,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     } finally {
       if (!signal.aborted) setIsRetrying(false)
     }
-  }, [busy, modes, spotifyPlaylistId, accessCode])
+  }, [busy, modes, spotifyPlaylistId, accessCode, noteFailure])
 
   useEffect(() => {
     resolveBusyAgainRef.current = resolveBusyAgain
@@ -472,6 +492,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         }
       } catch (switchError) {
         if (signal.aborted) return
+        noteFailure(switchError)
         setError(describeError(switchError))
       }
       if (signal.aborted) return
@@ -481,7 +502,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         return remaining
       })
     },
-    [rows, spotifyPlaylistId, accessCode, songFor],
+    [rows, spotifyPlaylistId, accessCode, songFor, noteFailure],
   )
 
   const submit = useCallback(async (): Promise<SubmittedRequests | null> => {
@@ -512,12 +533,14 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
       }
       return { requestIds: [...requestIds], linkedTracks }
     } catch (submitError) {
-      if (!signal.aborted) setError(describeError(submitError))
+      if (signal.aborted) return null
+      noteFailure(submitError)
+      setError(describeError(submitError))
       return null
     } finally {
       if (!signal.aborted) setIsSubmitting(false)
     }
-  }, [rows, modes, spotifyPlaylistId, accessCode])
+  }, [rows, modes, spotifyPlaylistId, accessCode, noteFailure])
 
   const addToMusicBrainz = useCallback(
     async (positions: readonly number[], tab: HarmonyTab | null): Promise<void> => {
@@ -562,12 +585,14 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         setWaitingTrackKeys((current) => new Set([...current, ...startedTrackKeys]))
         setWaitErrors((current) => new Map([...current, ...failures]))
       } catch (addError) {
-        if (!signal.aborted) setError(describeError(addError))
+        if (signal.aborted) return
+        noteFailure(addError)
+        setError(describeError(addError))
       } finally {
         if (!signal.aborted) setUpdatingWaitPositions((current) => new Set([...current].filter((position) => !positions.includes(position))))
       }
     },
-    [songFor, albumlessPositions, harmonyUrl, spotify, spotifyPlaylistId, modes, accessCode],
+    [songFor, albumlessPositions, harmonyUrl, spotify, spotifyPlaylistId, modes, accessCode, noteFailure],
   )
 
   const undoWait = useCallback(
@@ -582,18 +607,21 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         await cancelWait(trackKey, accessCode)
         if (!signal.aborted) setWaitingTrackKeys((current) => withoutItem(current, trackKey))
       } catch (undoError) {
-        if (!signal.aborted) setError(describeError(undoError))
+        if (signal.aborted) return
+        noteFailure(undoError)
+        setError(describeError(undoError))
       } finally {
         if (!signal.aborted) setUpdatingWaitPositions((current) => withoutItem(current, position))
       }
     },
-    [songFor, accessCode],
+    [songFor, accessCode, noteFailure],
   )
 
   const pickRelease = useCallback(
     async (positions: readonly number[], foreignAlbumId: string): Promise<string | null> => {
       const { signal } = controllerRef.current
       const mode = modeOf(modes, positions[0])
+      setPickingCount((count) => count + 1)
 
       try {
         const resolved: ResolvedTrack[] = []
@@ -607,10 +635,14 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         setModes((current) => new Map([...current, ...found.map((result): [number, ReleaseMode] => [result.position, mode])]))
         return missed.length === 0 ? null : [...new Set(missed.map((result) => result.error ?? "No release found"))].join(". ")
       } catch (pickError) {
-        return signal.aborted ? null : describeError(pickError)
+        if (signal.aborted) return null
+        noteFailure(pickError)
+        return describeError(pickError)
+      } finally {
+        if (!signal.aborted) setPickingCount((count) => count - 1)
       }
     },
-    [modes, spotifyPlaylistId, accessCode],
+    [modes, spotifyPlaylistId, accessCode, noteFailure],
   )
 
   return {
@@ -626,6 +658,8 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     isSwitching: switchingAlbumIds.size > 0,
     isRetrying,
     isRetryingAutomatically,
+    isCodeRefused: refusedAccessCode === accessCode,
+    isPicking: pickingCount > 0,
     tickedCount: rows.filter((row) => row.isTicked).length,
     toggleRow,
     switchMode,

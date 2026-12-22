@@ -868,6 +868,65 @@ describe('useLidarrReview', () => {
       });
     });
 
+    it.each([
+      ['refused', new SyncRequestError('The server no longer accepts your access code.', 401)],
+      ['locked out', new SyncRequestError('Too many wrong access codes. Try again in 12 minutes.', 429, 720)],
+    ])('does not try the busy songs again by itself once a later batch finds the code %s', async (_, refusal) => {
+      fetchTracksMock.mockResolvedValue(Array.from({ length: 7 }, (_, index) => playlistTrack(index)));
+      resolveMock.mockResolvedValueOnce(Array.from({ length: 5 }, (_, index) => busyOn(index))).mockRejectedValue(refusal);
+      const { result } = renderReview();
+      await settle();
+
+      await passTime(10_000);
+      await settle();
+
+      expect({
+        calls: resolveMock.mock.calls.length,
+        error: result.current.error,
+        isRetryingAutomatically: result.current.isRetryingAutomatically,
+      }).toEqual({ calls: 2, error: refusal.message, isRetryingAutomatically: false });
+    });
+
+    it.each([
+      ['refused', new SyncRequestError('The server no longer accepts your access code.', 401)],
+      ['locked out', new SyncRequestError('Too many wrong access codes. Try again in 12 minutes.', 429, 720)],
+    ])('does not try the busy songs again on request once the code is %s', async (_, refusal) => {
+      fetchTracksMock.mockResolvedValue(Array.from({ length: 7 }, (_, index) => playlistTrack(index)));
+      resolveMock.mockResolvedValueOnce(Array.from({ length: 5 }, (_, index) => busyOn(index))).mockRejectedValue(refusal);
+      const { result } = renderReview();
+      await settle();
+
+      await act(() => result.current.retryBusy());
+
+      expect({ calls: resolveMock.mock.calls.length, error: result.current.error, isCodeRefused: result.current.isCodeRefused }).toEqual({
+        calls: 2,
+        error: refusal.message,
+        isCodeRefused: true,
+      });
+    });
+
+    it('stops trying the busy songs again once the automatic retry finds the code refused', async () => {
+      resolveMock
+        .mockResolvedValueOnce([busyOn(0), busyOn(1)])
+        .mockRejectedValue(new SyncRequestError('The server no longer accepts your access code.', 401));
+      const { result } = renderReview();
+      await settle();
+      await passTime(3000);
+      await settle();
+
+      await act(() => result.current.retryBusy());
+
+      expect({ calls: resolveMock.mock.calls.length, isCodeRefused: result.current.isCodeRefused }).toEqual({ calls: 2, isCodeRefused: true });
+    });
+
+    it('reports the code as accepted while nothing refused it', async () => {
+      resolveMock.mockResolvedValue([busyOn(0), notFoundOn(1)]);
+      const { result } = renderReview();
+      await settle();
+
+      expect(result.current.isCodeRefused).toBe(false);
+    });
+
     it('does not try again once the review is closed', async () => {
       resolveMock.mockResolvedValue([busyOn(0), notFoundOn(1)]);
       const { unmount } = renderReview();

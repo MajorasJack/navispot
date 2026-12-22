@@ -6,8 +6,9 @@ import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
 import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
 import { useNeedsYou } from "@/components/SelfHosted/useNeedsYou"
 import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
+import { subscribeToAccessCodeSaves } from "@/components/SelfHosted/useSelfHostedStatus"
 import { warmReview } from "@/lib/self-hosted/lidarr-client"
-import { isAuthFailure } from "@/lib/self-hosted/sync-client"
+import { accessCodeLockedMessage, isAuthFailure, SyncRequestError } from "@/lib/self-hosted/sync-client"
 
 export interface SelectedPlaylist {
   id: string
@@ -44,6 +45,26 @@ const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: strin
     ? { harmonyUrl: serverSync.status.harmonyUrl ?? null, lidarrUrl: serverSync.status.lidarrUrl ?? null }
     : { harmonyUrl: null, lidarrUrl: null }
 
+/** Says how long the server's lockout of access codes lasts, when the status reports one. */
+const lockoutMessage = (serverSync: ServerSyncAvailability | undefined): string | null =>
+  serverSync?.status?.enabled === true && serverSync.status.locked
+    ? accessCodeLockedMessage(serverSync.status.retryAfterSeconds ?? null)
+    : null
+
+/** The access code the server last refused for warm-ups, and until when (epoch ms) none are sent with it. */
+interface WarmRefusal {
+  accessCode: string
+  refusedUntil: number
+}
+
+const warmRefusalFor = (accessCode: string, error: unknown): WarmRefusal => ({
+  accessCode,
+  refusedUntil:
+    error instanceof SyncRequestError && error.retryAfterSeconds !== null
+      ? Date.now() + error.retryAfterSeconds * 1000
+      : Number.POSITIVE_INFINITY,
+})
+
 /** How long after warming up a playlist's review the panel waits before warming it up again. */
 const REVIEW_WARM_INTERVAL_MS = 2 * 60 * 1000
 
@@ -79,15 +100,26 @@ export function SelectedPlaylistsPanel({
   const needsYou = useNeedsYou(isLidarrAuthorised(serverSync), serverSync?.accessCode ?? "")
   const [requestedSongCounts, setRequestedSongCounts] = useState<ReadonlyMap<string, number>>(new Map())
   const lastWarmedAtRef = useRef<Map<string, number>>(new Map())
-  const refusedWarmCodeRef = useRef<string | null>(null)
+  const warmRefusalRef = useRef<WarmRefusal | null>(null)
+  useEffect(
+    () =>
+      subscribeToAccessCodeSaves((): void => {
+        warmRefusalRef.current = null
+      }),
+    [],
+  )
+  const isWarmRefused = (accessCode: string): boolean =>
+    warmRefusalRef.current !== null &&
+    warmRefusalRef.current.accessCode === accessCode &&
+    Date.now() < warmRefusalRef.current.refusedUntil
   const warmUpReview = (spotifyPlaylistId: string): void => {
-    if (!canFindMissingSongs || !serverSync || refusedWarmCodeRef.current === serverSync.accessCode) return
+    if (!canFindMissingSongs || !serverSync || isWarmRefused(serverSync.accessCode)) return
     const lastWarmedAt = lastWarmedAtRef.current.get(spotifyPlaylistId)
     if (lastWarmedAt !== undefined && Date.now() - lastWarmedAt < REVIEW_WARM_INTERVAL_MS) return
     lastWarmedAtRef.current.set(spotifyPlaylistId, Date.now())
     const { accessCode } = serverSync
     warmReview(spotifyPlaylistId, accessCode).catch((error: unknown): void => {
-      if (isAuthFailure(error)) refusedWarmCodeRef.current = accessCode
+      if (isAuthFailure(error)) warmRefusalRef.current = warmRefusalFor(accessCode, error)
     })
   }
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -119,6 +151,7 @@ export function SelectedPlaylistsPanel({
       ),
     [reviewedPlaylist],
   )
+  const accessCodeAlert = needsYou.codeRefusal ?? lockoutMessage(serverSync)
   const missingSongCount = (playlist: SelectedPlaylist): number =>
     Math.max(
       0,
@@ -268,12 +301,12 @@ export function SelectedPlaylistsPanel({
           </tbody>
         </table>
       </div>
-      {needsYou.codeRefusal !== null && (
+      {accessCodeAlert !== null && (
         <p
           role="alert"
           className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-300"
         >
-          {needsYou.codeRefusal}
+          {accessCodeAlert}
         </p>
       )}
       {serverSync && (

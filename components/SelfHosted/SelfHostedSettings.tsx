@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
+import { accessCodeLockedMessage } from "@/lib/self-hosted/sync-client"
 import type { SelfHostedStatusState } from "./useSelfHostedStatus"
 
 type SelfHostedSettingsProps = Pick<
@@ -104,10 +105,16 @@ export function SelfHostedSettings({
           <p className="text-sm text-zinc-600 dark:text-zinc-400">
             Enter the access code from NAVISPOT_ACCESS_CODE to manage self-hosted sync.
           </p>
-          {accessCode && !isLoading && (
-            <p className="text-sm text-red-600 dark:text-red-400">
-              That access code was not accepted.
+          {status.locked ? (
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+              {accessCodeLockedMessage(status.retryAfterSeconds ?? null)}
             </p>
+          ) : (
+            accessCode && !isLoading && (
+              <p className="text-sm text-red-600 dark:text-red-400">
+                That access code was not accepted.
+              </p>
+            )
           )}
           <div className="flex gap-2">
             <input

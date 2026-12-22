@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { LidarrReviewDialog } from './LidarrReviewDialog';
 import { cancelWait, fetchPlaylistTracks, fetchWaits, lookupReleases, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
 import type { LidarrReleaseSummary, ListedWait, PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
+import { SyncRequestError } from '@/lib/self-hosted/sync-client';
 
 const showSuccess = vi.fn();
 const showError = vi.fn();
@@ -466,6 +467,18 @@ describe('LidarrReviewDialog', () => {
     }).toEqual({ calls: 2, tryAgain: false, message: null });
   });
 
+  it('disables Try again once the server refuses the access code', async () => {
+    fetchTracksMock.mockResolvedValue(Array.from({ length: 7 }, (_, index) => playlistTrack(index)));
+    resolveMock
+      .mockResolvedValueOnce(Array.from({ length: 5 }, (_, index) => busy(index)))
+      .mockRejectedValue(new SyncRequestError('The server no longer accepts your access code.', 401));
+    renderDialog();
+
+    await screen.findByRole('alert');
+
+    expect((screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   describe('songs not found on the same album', () => {
     const onNightDrive = (position: number, overrides: Partial<PlaylistTrackSummary> = {}): PlaylistTrackSummary => ({
       ...playlistTrack(position),
@@ -855,6 +868,81 @@ describe('LidarrReviewDialog', () => {
 
       expect((await screen.findByRole('alert')).textContent).toBe('Lidarr could not find this release');
       expect(screen.getByRole('region', { name: 'Not found in Lidarr' })).toBeTruthy();
+    });
+
+    const deferredPick = (): { promise: Promise<ResolvedTrack[]>; finish: (tracks: ResolvedTrack[]) => void } => {
+      let finish: (tracks: ResolvedTrack[]) => void = () => undefined;
+      const promise = new Promise<ResolvedTrack[]>((resolve) => {
+        finish = resolve;
+      });
+      return { promise, finish };
+    };
+
+    it('moves focus to the picked release\'s checkbox', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      const checkbox = await screen.findByRole('checkbox', { name: 'Request 11:34' });
+      await vi.waitFor(() => expect(document.activeElement).toBe(checkbox));
+    });
+
+    it('moves focus to the picked release\'s row when it cannot be ticked', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      resolveMock.mockImplementation(async ({ positions }) => positions.map((position) => chosenOn(position, { blockedReason: 'Blocked' })));
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      const row = await screen.findByRole('group', { name: '11:34' });
+      await vi.waitFor(() => expect(document.activeElement).toBe(row));
+    });
+
+    it('keeps the request button disabled while a pick is being resolved', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0), irateTrack(1, 'Burning Bridges')]);
+      const pick = deferredPick();
+      resolveMock.mockImplementation(async ({ positions, foreignAlbumId }) =>
+        foreignAlbumId !== undefined ? pick.promise : positions.map((position) => (position === 0 ? resolvedOn(0, 'found-album') : unresolved(position, 'No release found'))),
+      );
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      renderDialog();
+      fireEvent.click(await screen.findByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      const requestButton = (await screen.findByRole('button', { name: 'Request 1 release' })) as HTMLButtonElement;
+      await vi.waitFor(() => expect(requestButton.disabled).toBe(true));
+      await act(async () => pick.finish([chosenOn(1)]));
+      expect((screen.getByRole('button', { name: 'Request 2 releases' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('leaves a search opened while an earlier pick was resolving open when that pick finishes', async () => {
+      fetchTracksMock.mockResolvedValue([irateTrack(0, 'Burning Bridges'), playlistTrack(1)]);
+      const pick = deferredPick();
+      resolveMock.mockImplementation(async ({ positions, foreignAlbumId }) =>
+        foreignAlbumId !== undefined ? pick.promise : positions.map((position) => unresolved(position, 'No release found')),
+      );
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      renderDialog();
+      await screen.findByRole('region', { name: 'Not found in Lidarr' });
+      fireEvent.click(screen.getAllByRole('button', { name: 'Find it myself' })[0]);
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+      fireEvent.click(screen.getAllByRole('button', { name: 'Find it myself' })[1]);
+      const laterSearch = screen.getByRole('searchbox');
+
+      await act(async () => pick.finish([chosenOn(0)]));
+
+      expect({ search: screen.queryByRole('searchbox'), row: screen.queryByRole('group', { name: '11:34' }) !== null }).toEqual({
+        search: laterSearch,
+        row: true,
+      });
     });
 
     it('closes the search on Cancel and leaves the row as it was', async () => {

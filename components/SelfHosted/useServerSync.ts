@@ -11,6 +11,7 @@ import { savePlaylistExportData, type PlaylistExportData, type PlaylistExportDat
 import {
   SERVER_SYNC_POLL_MS,
   SERVER_SYNC_WAIT_LIMIT_MS,
+  accessCodeLockedMessage,
   fetchSyncedPlaylists,
   isAuthFailure,
   isReconciled,
@@ -33,7 +34,7 @@ export interface ServerSyncState {
 export type ServerExportRoute =
   | { kind: "browser" }
   | { kind: "server"; accessCode: string }
-  | { kind: "needs-access-code" }
+  | { kind: "needs-access-code"; message: string }
 
 export interface ServerSyncAvailability extends ServerSyncState {
   isAvailable: boolean
@@ -65,7 +66,8 @@ const loadStatus = async (accessCode: string, signal: AbortSignal): Promise<Self
  * When the status is not known yet, or a different access code has been saved in this browser since it was
  * loaded, the status is fetched again with the saved code first. Hosted mode exports in the browser. In
  * self-hosted mode playlists go to the server with the accepted code, or, when the server has not accepted
- * a code, are not exported at all (`needs-access-code`), so they never fall back to the browser silently.
+ * a code, are not exported at all (`needs-access-code`, with the message to show: where to enter the code, or
+ * how long the server's lockout lasts after too many wrong codes), so they never fall back to the browser silently.
  * A status that cannot be loaded keeps the last known one, and with none exports in the browser.
  */
 export const resolveServerExportRoute = async (
@@ -77,9 +79,13 @@ export const resolveServerExportRoute = async (
   const currentStatus = isStale ? ((await loadStatus(storedCode, signal)) ?? status) : status
 
   if (currentStatus?.enabled !== true) return { kind: "browser" }
-  return currentStatus.checks !== undefined
-    ? { kind: "server", accessCode: isStale ? storedCode : accessCode }
-    : { kind: "needs-access-code" }
+  if (currentStatus.checks !== undefined) return { kind: "server", accessCode: isStale ? storedCode : accessCode }
+  return {
+    kind: "needs-access-code",
+    message: currentStatus.locked
+      ? accessCodeLockedMessage(currentStatus.retryAfterSeconds ?? null)
+      : SERVER_EXPORT_ACCESS_CODE_REQUIRED,
+  }
 }
 
 /** Shows the given playlists' rows as finished with every track failed, for playlists that were never sent. */

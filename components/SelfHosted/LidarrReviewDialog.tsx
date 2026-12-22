@@ -70,7 +70,9 @@ const ReleaseRow = ({ row, lidarrUrl, isDisabled, onToggle, onSwitchMode, onChoo
   <li
     role="group"
     aria-label={row.albumTitle}
-    className="flex gap-3 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3"
+    tabIndex={-1}
+    data-release-id={row.foreignAlbumId}
+    className="flex gap-3 rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-blue-500 border-zinc-200 dark:border-zinc-800 p-3"
   >
     <input
       type="checkbox"
@@ -244,7 +246,10 @@ const searchTermFor = (artist: string, album: string, title: string): string =>
  * Every not-found album also gets Find it myself, and every release row Wrong release? Choose another; both open
  * a search of Lidarr under the row, filled in with the artist (without a qualifier such as "(NYC)") and the album
  * name. Picking a result puts the row's songs on that release, which the server checks like any it finds, so it
- * shows as an ordinary release row; Cancel closes the search and gives focus back to the link that opened it.
+ * shows as an ordinary release row and takes focus (its checkbox, or the row when it cannot be ticked); a pick that
+ * finishes after another search was opened leaves that search open. Requesting waits until every pick has
+ * finished. Cancel closes the search and gives focus back to the link that opened it. Once the server has refused
+ * the access code, Try again is disabled.
  *
  * The dialog is modal: it renders into `document.body`, the rest of the page is inert while it is open, Tab
  * stays inside it, and focus goes back to the button that opened it on close. Closing the dialog, by Cancel,
@@ -269,7 +274,24 @@ export function LidarrReviewDialog({
   const trapTab = useModalFocus(rootRef, panelRef)
   const isClosable = !review.isSubmitting
   const [openSearch, setOpenSearch] = useState<OpenSearch | null>(null)
+  const openSearchRef = useRef<OpenSearch | null>(null)
   const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const [pickedRelease, setPickedRelease] = useState<{ foreignAlbumId: string } | null>(null)
+  const focusedPickRef = useRef<{ foreignAlbumId: string } | null>(null)
+
+  useEffect(() => {
+    openSearchRef.current = openSearch
+  }, [openSearch])
+
+  useEffect(() => {
+    if (pickedRelease === null || focusedPickRef.current === pickedRelease) return
+    focusedPickRef.current = pickedRelease
+    const row = [...(panelRef.current?.querySelectorAll<HTMLElement>("[data-release-id]") ?? [])].find(
+      (element) => element.dataset.releaseId === pickedRelease.foreignAlbumId,
+    )
+    const checkbox = row?.querySelector<HTMLInputElement>('input[type="checkbox"]')
+    ;(checkbox && !checkbox.disabled ? checkbox : (row ?? panelRef.current))?.focus()
+  }, [pickedRelease])
 
   const startSearch = (event: MouseEvent<HTMLButtonElement>, search: OpenSearch): void => {
     searchTriggerRef.current = event.currentTarget
@@ -283,9 +305,10 @@ export function LidarrReviewDialog({
 
   const pickFromSearch = async (search: OpenSearch, release: LidarrReleaseSummary): Promise<string | null> => {
     const reason = await review.pickRelease(search.positions, release.foreignAlbumId)
-    if (reason !== null) return reason
+    if (reason !== null || openSearchRef.current !== search) return reason
+    openSearchRef.current = null
     setOpenSearch(null)
-    panelRef.current?.focus()
+    setPickedRelease({ foreignAlbumId: release.foreignAlbumId })
     return null
   }
 
@@ -489,7 +512,7 @@ export function LidarrReviewDialog({
                 <button
                   type="button"
                   onClick={() => void review.retryBusy()}
-                  disabled={isBusy || review.isSwitching}
+                  disabled={isBusy || review.isSwitching || review.isCodeRefused}
                   className={SMALL_BUTTON_CLASSES}
                 >
                   {review.isRetrying ? "Trying again…" : "Try again"}
@@ -532,7 +555,7 @@ export function LidarrReviewDialog({
           <button
             type="button"
             onClick={() => void handleConfirm()}
-            disabled={isBusy || review.isSwitching || review.tickedCount === 0}
+            disabled={isBusy || review.isSwitching || review.isPicking || review.tickedCount === 0}
             className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 dark:bg-green-600 dark:hover:bg-green-500 rounded-lg transition-colors cursor-pointer hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:shadow-none"
           >
             {`Request ${countOf(review.tickedCount, "release")}`}

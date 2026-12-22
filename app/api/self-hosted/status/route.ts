@@ -1,6 +1,6 @@
 import { readSelfHostedConfig } from '@/lib/self-hosted/config';
 import { checkHarmony, checkLidarr, checkNavidrome } from '@/lib/self-hosted/connection-checks';
-import { verifyAccessCode } from '@/lib/self-hosted/route-auth';
+import { secondsUntilAccessCodeUnlock, verifyAccessCode } from '@/lib/self-hosted/route-auth';
 import type { SelfHostedRuntime } from '@/lib/self-hosted/runtime';
 import type { SelfHostedStatus } from '@/lib/self-hosted/types';
 
@@ -41,8 +41,10 @@ const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHost
  * (never the Lidarr API key).
  *
  * Always answers 200: `{ enabled: false, problem? }` when the mode is off or was configured but
- * not started by the server, `{ enabled: true }` when the access code is missing or wrong or the client
- * is locked out after too many wrong codes, and `{ enabled: true, checks }` otherwise.
+ * not started by the server, `{ enabled: true, locked: true, retryAfterSeconds }` while the client is locked
+ * out after too many wrong codes (whatever code it sent, the right one included), `{ enabled: true }` when the
+ * access code is missing or wrong, and `{ enabled: true, checks }` otherwise. The lockout is what the sync
+ * routes already tell a locked client with 429 and `Retry-After`, so reporting it reveals nothing more.
  */
 export const GET = async (request: Request): Promise<Response> => {
   const { getSelfHostedRuntime } = await import('@/lib/self-hosted/runtime');
@@ -50,9 +52,15 @@ export const GET = async (request: Request): Promise<Response> => {
 
   if (!selfHostedRuntime) return Response.json(disabledStatus());
 
-  if (verifyAccessCode(request, selfHostedRuntime.config) !== 'valid') {
-    return Response.json({ enabled: true } satisfies SelfHostedStatus);
+  const verdict = verifyAccessCode(request, selfHostedRuntime.config);
+  if (verdict === 'locked') {
+    return Response.json({
+      enabled: true,
+      locked: true,
+      retryAfterSeconds: secondsUntilAccessCodeUnlock(request, selfHostedRuntime.config.trustProxy),
+    } satisfies SelfHostedStatus);
   }
+  if (verdict === 'invalid') return Response.json({ enabled: true } satisfies SelfHostedStatus);
 
   return Response.json(await runChecks(selfHostedRuntime));
 };

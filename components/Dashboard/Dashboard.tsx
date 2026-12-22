@@ -71,7 +71,6 @@ import { TrackMatch } from "@/types/matching"
 import { ImportedPlaylist } from "@/types/public-playlist"
 import { useToast } from "@/components/Toast"
 import {
-  SERVER_EXPORT_ACCESS_CODE_REQUIRED,
   exportPlaylistsThroughServer,
   markPlaylistsUnsent,
   resolveServerExportRoute,
@@ -1044,7 +1043,7 @@ export function Dashboard() {
       const browserItems = exportRoute.kind === "browser" ? itemsToExport : itemsToExport.filter(isLikedSongsItem)
       if (exportRoute.kind === "needs-access-code") {
         hasFailedExport = true
-        toast.showError(SERVER_EXPORT_ACCESS_CODE_REQUIRED)
+        toast.showError(exportRoute.message)
         markPlaylistsUnsent(serverPlaylists.map(({ id }) => id), setSelectedPlaylistsStats)
       } else if (exportRoute.kind === "server") {
         hasFailedExport = !(await exportPlaylistsThroughServer({

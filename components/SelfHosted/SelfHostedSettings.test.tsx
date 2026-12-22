@@ -69,6 +69,16 @@ describe('SelfHostedSettings', () => {
     expect(await screen.findByText('That access code was not accepted.')).toBeTruthy();
   });
 
+  it('says how long the lockout lasts instead of refusing the code while the server is locked', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'right-access-code');
+    stubStatus({ enabled: true, locked: true, retryAfterSeconds: 700 });
+
+    render(<Harness />);
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Too many wrong access codes. Try again in 12 minutes.');
+    expect(screen.queryByText('That access code was not accepted.')).toBeNull();
+  });
+
   it('shows the admin warning for a non-admin account', async () => {
     window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'valid-access-code');
     stubStatus({

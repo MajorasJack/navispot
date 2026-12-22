@@ -78,15 +78,14 @@ export const verifyAccessCode = (
   return 'valid';
 };
 
+/** Returns how many whole seconds, at least 1, until the request's client may try access codes again. */
+export const secondsUntilAccessCodeUnlock = (request: Request, trustProxy: boolean): number =>
+  Math.max(1, Math.ceil(accessCodeLimiter().millisecondsUntilUnlock(clientKey(request, trustProxy)) / 1000));
+
 const tooManyAttempts = (request: Request, trustProxy: boolean): Response =>
   Response.json(
     { error: 'Too many attempts; try again later' },
-    {
-      status: 429,
-      headers: {
-        'Retry-After': String(Math.max(1, Math.ceil(accessCodeLimiter().millisecondsUntilUnlock(clientKey(request, trustProxy)) / 1000))),
-      },
-    },
+    { status: 429, headers: { 'Retry-After': String(secondsUntilAccessCodeUnlock(request, trustProxy)) } },
   );
 
 /**

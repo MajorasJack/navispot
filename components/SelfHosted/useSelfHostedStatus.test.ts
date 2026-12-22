@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { ACCESS_CODE_STORAGE_KEY, useSelfHostedStatus } from './useSelfHostedStatus';
+import { ACCESS_CODE_STORAGE_KEY, subscribeToAccessCodeSaves, useSelfHostedStatus } from './useSelfHostedStatus';
 
 const jsonResponse = (body: unknown): Response =>
   new Response(JSON.stringify(body), { status: 200 });
@@ -17,6 +17,7 @@ describe('useSelfHostedStatus', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('fetches status with the stored access code', async () => {
@@ -176,5 +177,54 @@ describe('useSelfHostedStatus', () => {
 
     await waitFor(() => expect(result.current.accessCode).toBe('other-tab-code'));
     expect(fetchMock.mock.calls[0][1].headers['X-NaviSpot-Access-Code']).toBe('other-tab-code');
+  });
+
+  it('asks again once the lockout has passed', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementationOnce(async () => jsonResponse({ enabled: true, locked: true, retryAfterSeconds: 120 }));
+    const { result } = renderHook(() => useSelfHostedStatus(true));
+    await act(async () => {});
+    fetchMock.mockImplementation(async () => jsonResponse({ enabled: true, checks: {} }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+
+    expect(result.current.status).toEqual({ enabled: true, checks: {} });
+  });
+
+  it('does not ask again before the lockout has passed', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => jsonResponse({ enabled: true, locked: true, retryAfterSeconds: 120 }));
+    renderHook(() => useSelfHostedStatus(true));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(119_000);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells subscribers when a code is saved, even the same one again', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'same-access-code');
+    const listener = vi.fn();
+    const unsubscribe = subscribeToAccessCodeSaves(listener);
+    const { result } = renderHook(() => useSelfHostedStatus(true));
+
+    act(() => result.current.saveAccessCode('same-access-code'));
+    unsubscribe();
+
+    expect(listener).toHaveBeenCalledWith('same-access-code');
+  });
+
+  it('stops telling a subscriber once it unsubscribes', async () => {
+    const listener = vi.fn();
+    subscribeToAccessCodeSaves(listener)();
+    const { result } = renderHook(() => useSelfHostedStatus(true));
+
+    act(() => result.current.saveAccessCode('later-access-code'));
+
+    expect(listener).not.toHaveBeenCalled();
   });
 });

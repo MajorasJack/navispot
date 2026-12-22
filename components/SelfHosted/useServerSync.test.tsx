@@ -191,7 +191,7 @@ describe('resolveServerExportRoute', () => {
 
     const route = await resolveServerExportRoute({ status: { enabled: true }, accessCode: 'refused-code' }, signal);
 
-    expect(route).toEqual({ kind: 'needs-access-code' });
+    expect(route).toEqual({ kind: 'needs-access-code', message: SERVER_EXPORT_ACCESS_CODE_REQUIRED });
   });
 
   it('asks for the access code when a newly saved code is refused too', async () => {
@@ -200,7 +200,18 @@ describe('resolveServerExportRoute', () => {
 
     const route = await resolveServerExportRoute({ status: { enabled: true }, accessCode: '' }, signal);
 
-    expect(route).toEqual({ kind: 'needs-access-code' });
+    expect(route).toEqual({ kind: 'needs-access-code', message: SERVER_EXPORT_ACCESS_CODE_REQUIRED });
+  });
+
+  it('says how long the lockout lasts when the server has locked access codes out', async () => {
+    window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, 'right-code');
+
+    const route = await resolveServerExportRoute(
+      { status: { enabled: true, locked: true, retryAfterSeconds: 700 }, accessCode: 'right-code' },
+      signal,
+    );
+
+    expect(route).toEqual({ kind: 'needs-access-code', message: 'Too many wrong access codes. Try again in 12 minutes.' });
   });
 
   it('exports in the browser when self-hosted mode is off', async () => {

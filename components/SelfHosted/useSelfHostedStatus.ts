@@ -23,6 +23,23 @@ export const readStoredAccessCode = (): string => {
 }
 
 /**
+ * Calls `listener` with the code each time an access code is saved, through any mounted status in this tab
+ * (even when it is the code already saved) or in another tab. Returns the function that unsubscribes it.
+ */
+export const subscribeToAccessCodeSaves = (listener: (accessCode: string) => void): (() => void) => {
+  const onSaved = (event: Event): void => listener((event as CustomEvent<string>).detail)
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === ACCESS_CODE_STORAGE_KEY) listener(event.newValue ?? "")
+  }
+  accessCodeEvents.addEventListener(ACCESS_CODE_SAVED_EVENT, onSaved)
+  window.addEventListener("storage", onStorage)
+  return (): void => {
+    accessCodeEvents.removeEventListener(ACCESS_CODE_SAVED_EVENT, onSaved)
+    window.removeEventListener("storage", onStorage)
+  }
+}
+
+/**
  * Fetches the self-hosted status from the server, sending the access code when there is one.
  *
  * Rejects when the request fails or the server answers with a non-2xx status.
@@ -52,6 +69,8 @@ export interface SelfHostedStatusState {
  * becomes true, and again when the code changes or `refresh` is called. A failed request keeps
  * the last known status. A code saved through any mounted status, in this tab or another, is taken
  * up by every one of them at once, so the dashboard follows a code entered in Settings without a reload.
+ * While the server reports the client locked out after too many wrong codes, the status is fetched once more
+ * when the lockout has passed.
  */
 export const useSelfHostedStatus = (isActive: boolean): SelfHostedStatusState => {
   const [status, setStatus] = useState<SelfHostedStatus | null>(null)
@@ -77,23 +96,23 @@ export const useSelfHostedStatus = (isActive: boolean): SelfHostedStatusState =>
     return () => abortController.abort()
   }, [isActive, accessCode, refreshCount])
 
+  const lockedForSeconds = isActive && status?.enabled === true && status.locked ? (status.retryAfterSeconds ?? null) : null
+
   useEffect(() => {
-    const applyCode = (code: string): void => {
-      setAccessCode(code)
-      setIsLoading(true)
-      setRefreshCount((count) => count + 1)
-    }
-    const onSaved = (event: Event): void => applyCode((event as CustomEvent<string>).detail)
-    const onStorage = (event: StorageEvent): void => {
-      if (event.key === ACCESS_CODE_STORAGE_KEY) applyCode(event.newValue ?? "")
-    }
-    accessCodeEvents.addEventListener(ACCESS_CODE_SAVED_EVENT, onSaved)
-    window.addEventListener("storage", onStorage)
-    return () => {
-      accessCodeEvents.removeEventListener(ACCESS_CODE_SAVED_EVENT, onSaved)
-      window.removeEventListener("storage", onStorage)
-    }
-  }, [])
+    if (lockedForSeconds === null) return
+    const unlockTimer = setTimeout(() => setRefreshCount((count) => count + 1), lockedForSeconds * 1000)
+    return () => clearTimeout(unlockTimer)
+  }, [lockedForSeconds, status])
+
+  useEffect(
+    () =>
+      subscribeToAccessCodeSaves((code: string): void => {
+        setAccessCode(code)
+        setIsLoading(true)
+        setRefreshCount((count) => count + 1)
+      }),
+    [],
+  )
 
   const saveAccessCode = useCallback((code: string): void => {
     try {

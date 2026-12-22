@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { SelectedPlaylistsPanel, type SelectedPlaylist } from './SelectedPlaylistsPanel';
 import type { ServerSyncAvailability } from '@/components/SelfHosted/useServerSync';
+import { useSelfHostedStatus } from '@/components/SelfHosted/useSelfHostedStatus';
 import type { AttentionRequest, NeedsYouSummary, SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import type { LidarrCheck } from '@/lib/self-hosted/types';
 
@@ -460,5 +461,81 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     await act(async () => {});
 
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/sync/warm')).toHaveLength(1);
+  });
+
+  it('says how long the lockout lasts when the server reports the access code locked out', async () => {
+    renderPanel([exportedRow()], { accessCode: 'secret-code', isAvailable: false, status: { enabled: true, locked: true, retryAfterSeconds: 700 } });
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Too many wrong access codes. Try again in 12 minutes.');
+  });
+
+  it('shows no lockout alert while the code is accepted', async () => {
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  describe('warming up after a refusal', () => {
+    const warmCount = (): number => fetchMock.mock.calls.filter(([url]) => url === '/api/sync/warm').length;
+
+    const answerWarmWith = (warmResponse: () => Response): void => {
+      fetchMock.mockImplementation(async (url: string): Promise<Response> =>
+        url === '/api/sync/warm'
+          ? warmResponse()
+          : new Response(JSON.stringify(url === '/api/sync/attention' ? NO_NEEDS_YOU : { playlists: [] }), { status: 200 }),
+      );
+    };
+
+    const renderTwoPlaylists = (): HTMLElement[] => {
+      renderPanel([exportedRow(), exportedRow({ id: 'playlist-2', name: 'Gym' })], selfHosted(authorisedLidarr));
+      return screen.getAllByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('warms up again once the lockout has passed', async () => {
+      const startedAt = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+      answerWarmWith(() => new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }));
+      const [firstButton, secondButton] = renderTwoPlaylists();
+      fireEvent.focus(firstButton);
+      await waitFor(() => expect(warmCount()).toBe(1));
+      nowSpy.mockReturnValue(startedAt + 60_000);
+
+      fireEvent.focus(secondButton);
+
+      expect(warmCount()).toBe(2);
+    });
+
+    it('does not warm up again before the lockout has passed', async () => {
+      const startedAt = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+      answerWarmWith(() => new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }));
+      const [firstButton, secondButton] = renderTwoPlaylists();
+      fireEvent.focus(firstButton);
+      await waitFor(() => expect(warmCount()).toBe(1));
+      nowSpy.mockReturnValue(startedAt + 59_000);
+
+      fireEvent.focus(secondButton);
+
+      expect(warmCount()).toBe(1);
+    });
+
+    it('warms up again once the same code is saved after a refusal', async () => {
+      answerWarmWith(() => new Response('{}', { status: 401 }));
+      const [firstButton, secondButton] = renderTwoPlaylists();
+      const { result: settings } = renderHook(() => useSelfHostedStatus(false));
+      fireEvent.focus(firstButton);
+      await waitFor(() => expect(warmCount()).toBe(1));
+      await act(async () => {});
+
+      act(() => settings.current.saveAccessCode('secret-code'));
+      fireEvent.focus(secondButton);
+
+      expect(warmCount()).toBe(2);
+    });
   });
 });

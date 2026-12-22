@@ -29,6 +29,10 @@ export type SelfHostedStatus =
       };
       lidarrUrl?: string | null;
       harmonyUrl?: string;
+      /** Set while the client is locked out after too many wrong access codes; no checks are sent then. */
+      locked?: true;
+      /** With `locked`, how many seconds until the client may try access codes again. */
+      retryAfterSeconds?: number;
     };
 
 export const CHECK_TIMEOUT_MS = 10_000;

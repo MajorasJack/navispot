@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { NEEDS_YOU_POLL_MS, useNeedsYou } from './useNeedsYou';
+import { useSelfHostedStatus } from './useSelfHostedStatus';
 import { fetchNeedsYou } from '@/lib/self-hosted/lidarr-client';
 import { ACCESS_CODE_REFUSED_MESSAGE, SyncRequestError, accessCodeLockedMessage } from '@/lib/self-hosted/sync-client';
 import type { AttentionRequest, ListedWait, NeedsYouSummary } from '@/lib/self-hosted/sync/types';
@@ -224,5 +225,74 @@ describe('useNeedsYou', () => {
     });
 
     expect(fetchNeedsYouMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('tries once more when the lockout has passed', async () => {
+    vi.useFakeTimers();
+    fetchNeedsYouMock
+      .mockRejectedValueOnce(new SyncRequestError(accessCodeLockedMessage(120), 429, 120))
+      .mockResolvedValue(summaryOf([], []));
+    renderHook(() => useNeedsYou(true, accessCode));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+
+    expect(fetchNeedsYouMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not try again before the lockout has passed', async () => {
+    vi.useFakeTimers();
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(accessCodeLockedMessage(120), 429, 120));
+    renderHook(() => useNeedsYou(true, accessCode));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(119_000);
+    });
+
+    expect(fetchNeedsYouMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the lockout and polls again once the retry after it succeeds', async () => {
+    vi.useFakeTimers();
+    fetchNeedsYouMock
+      .mockRejectedValueOnce(new SyncRequestError(accessCodeLockedMessage(120), 429, 120))
+      .mockResolvedValue(summaryOf([], []));
+    const { result } = renderHook(() => useNeedsYou(true, accessCode));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000 + NEEDS_YOU_POLL_MS);
+    });
+
+    expect([result.current.codeRefusal, fetchNeedsYouMock.mock.calls.length]).toEqual([null, 3]);
+  });
+
+  it('never tries a code refused with 401 again by itself', async () => {
+    vi.useFakeTimers();
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(ACCESS_CODE_REFUSED_MESSAGE, 401));
+    renderHook(() => useNeedsYou(true, accessCode));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+    });
+
+    expect(fetchNeedsYouMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads again when the same code is saved after a refusal', async () => {
+    const summary = summaryOf([], [buildRequest([randomText('playlist')])]);
+    fetchNeedsYouMock.mockRejectedValueOnce(new SyncRequestError(ACCESS_CODE_REFUSED_MESSAGE, 401)).mockResolvedValue(summary);
+    const { result } = renderHook(() => useNeedsYou(true, accessCode));
+    const { result: settings } = renderHook(() => useSelfHostedStatus(false));
+    await waitFor(() => expect(result.current.codeRefusal).not.toBeNull());
+
+    act(() => settings.current.saveAccessCode(accessCode));
+
+    await waitFor(() => expect(result.current.requests).toEqual(summary.requests));
+    expect(result.current.codeRefusal).toBeNull();
   });
 });
