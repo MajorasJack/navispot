@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import { useToast } from "@/components/Toast"
 import {
   countOf,
@@ -11,6 +12,7 @@ import {
 } from "@/components/SelfHosted/useLidarrReview"
 import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
 import { spotifyClient, type SpotifyClient } from "@/lib/spotify/client"
+import { useModalFocus } from "@/components/SelfHosted/useModalFocus"
 
 export interface LidarrReviewDialogProps {
   spotifyPlaylistId: string
@@ -208,7 +210,10 @@ const NotFoundList = ({ albums, renderAction }: NotFoundListProps): React.JSX.El
  * tab and moves its songs to Waiting for MusicBrainz, where Undo puts each back; a song whose wait could not be
  * started stays in its album with the reason.
  *
- * Closing the dialog, by Cancel, the backdrop or Escape, aborts every request in flight.
+ * The dialog is modal: it renders into `document.body`, the rest of the page is inert while it is open, Tab
+ * stays inside it, and focus goes back to the button that opened it on close. Closing the dialog, by Cancel,
+ * Close, the backdrop or Escape, aborts every request in flight; none of these close it while the confirmed
+ * requests are being sent.
  */
 export function LidarrReviewDialog({
   spotifyPlaylistId,
@@ -222,20 +227,23 @@ export function LidarrReviewDialog({
 }: LidarrReviewDialogProps): React.JSX.Element {
   const toast = useToast()
   const review = useLidarrReview({ spotifyPlaylistId, accessCode, spotify, harmonyUrl })
+  const rootRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const isBusy = review.phase !== "ready" || review.isSubmitting || review.isRetrying
+  const trapTab = useModalFocus(rootRef, panelRef)
+  const isClosable = !review.isSubmitting
+  const closeIfAllowed = (): void => {
+    if (isClosable) onClose()
+  }
 
   useEffect(() => {
-    panelRef.current?.focus()
-  }, [])
-
-  useEffect(() => {
+    if (!isClosable) return
     const closeOnEscape = (event: KeyboardEvent): void => {
       if (event.key === "Escape") onClose()
     }
     document.addEventListener("keydown", closeOnEscape)
     return () => document.removeEventListener("keydown", closeOnEscape)
-  }, [onClose])
+  }, [onClose, isClosable])
 
   const handleConfirm = async (): Promise<void> => {
     const submitted = await review.submit()
@@ -288,14 +296,20 @@ export function LidarrReviewDialog({
     review.waiting.length === 0 &&
     review.busy.length === 0
 
-  return (
+  return createPortal(
     <div
+      ref={rootRef}
       className="fixed inset-0 z-[60] flex items-center justify-center"
       role="dialog"
       aria-modal="true"
       aria-labelledby="lidarr-review-title"
+      onKeyDown={trapTab}
     >
-      <div className="absolute inset-0 bg-black/50 dark:bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div
+        data-testid="lidarr-review-backdrop"
+        className="absolute inset-0 bg-black/50 dark:bg-black/70 backdrop-blur-sm"
+        onClick={closeIfAllowed}
+      />
       <div
         ref={panelRef}
         tabIndex={-1}
@@ -311,8 +325,9 @@ export function LidarrReviewDialog({
           <button
             type="button"
             onClick={onClose}
+            disabled={!isClosable}
             aria-label="Close"
-            className="rounded-md p-1.5 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            className="rounded-md p-1.5 disabled:cursor-not-allowed disabled:opacity-50 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-zinc-800 transition-colors"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -407,7 +422,8 @@ export function LidarrReviewDialog({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer hover:shadow-md"
+            disabled={!isClosable}
+            className="px-4 py-2 text-sm font-medium text-zinc-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer hover:shadow-md"
           >
             Cancel
           </button>
@@ -421,6 +437,7 @@ export function LidarrReviewDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

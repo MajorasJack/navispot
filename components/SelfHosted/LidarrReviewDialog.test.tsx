@@ -569,4 +569,110 @@ describe('LidarrReviewDialog', () => {
       expect(within(album).queryByRole('button', { name: 'Add to MusicBrainz' })).toBeNull();
     });
   });
+
+  describe('keyboard and focus', () => {
+    const submittingDialog = async (): Promise<void> => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'album-a')]);
+      submitMock.mockReturnValue(new Promise(() => {}));
+      renderDialog();
+      fireEvent.click(await screen.findByRole('button', { name: 'Request 1 release' }));
+      await vi.waitFor(() => expect(submitMock).toHaveBeenCalled());
+    };
+
+    it('moves focus from the last control back to the first on Tab', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'album-a')]);
+      renderDialog();
+      const confirm = await screen.findByRole('button', { name: 'Request 1 release' });
+      confirm.focus();
+
+      fireEvent.keyDown(confirm, { key: 'Tab' });
+
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
+    });
+
+    it('moves focus from the first control to the last on Shift+Tab', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'album-a')]);
+      renderDialog();
+      const confirm = await screen.findByRole('button', { name: 'Request 1 release' });
+      const close = screen.getByRole('button', { name: 'Close' });
+      close.focus();
+
+      fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+
+      expect(document.activeElement).toBe(confirm);
+    });
+
+    it('gives focus back to the button that opened it when it closes', async () => {
+      fetchTracksMock.mockResolvedValue([]);
+      const opener = document.createElement('button');
+      document.body.append(opener);
+      opener.focus();
+      const { unmount } = renderDialog();
+
+      unmount();
+
+      expect(document.activeElement).toBe(opener);
+      opener.remove();
+    });
+
+    it('makes the rest of the page inert while open', async () => {
+      fetchTracksMock.mockResolvedValue([]);
+      const background = document.createElement('div');
+      document.body.append(background);
+
+      renderDialog();
+
+      expect(background.hasAttribute('inert')).toBe(true);
+      background.remove();
+    });
+
+    it('makes the page usable again once it closes', async () => {
+      fetchTracksMock.mockResolvedValue([]);
+      const background = document.createElement('div');
+      document.body.append(background);
+      const { unmount } = renderDialog();
+
+      unmount();
+
+      expect(background.hasAttribute('inert')).toBe(false);
+      background.remove();
+    });
+
+    it('ignores Escape while the request is being sent', async () => {
+      await submittingDialog();
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('ignores a click on the backdrop while the request is being sent', async () => {
+      await submittingDialog();
+
+      fireEvent.click(screen.getByTestId('lidarr-review-backdrop'));
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('closes on a click on the backdrop', async () => {
+      fetchTracksMock.mockResolvedValue([]);
+      renderDialog();
+
+      fireEvent.click(screen.getByTestId('lidarr-review-backdrop'));
+
+      expect(onClose).toHaveBeenCalled();
+    });
+
+    it('disables Cancel and Close while the request is being sent', async () => {
+      await submittingDialog();
+
+      expect({
+        cancel: (screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled,
+        close: (screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled,
+      }).toEqual({ cancel: true, close: true });
+    });
+  });
 });
