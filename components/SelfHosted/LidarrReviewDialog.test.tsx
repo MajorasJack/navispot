@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { LidarrReviewDialog } from './LidarrReviewDialog';
-import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
-import type { ListedWait, PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
+import { cancelWait, fetchPlaylistTracks, fetchWaits, lookupReleases, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
+import type { LidarrReleaseSummary, ListedWait, PlaylistTrackSummary, ResolvedTrack } from '@/lib/self-hosted/sync/types';
 
 const showSuccess = vi.fn();
 const showError = vi.fn();
@@ -18,8 +18,10 @@ vi.mock('@/lib/self-hosted/lidarr-client', () => ({
   fetchWaits: vi.fn(),
   startWait: vi.fn(),
   cancelWait: vi.fn(),
+  lookupReleases: vi.fn(),
 }));
 
+const lookupReleasesMock = vi.mocked(lookupReleases);
 const fetchTracksMock = vi.mocked(fetchPlaylistTracks);
 const resolveMock = vi.mocked(resolveMissing);
 const submitMock = vi.mocked(submitRequests);
@@ -129,6 +131,7 @@ describe('LidarrReviewDialog', () => {
     startWaitMock.mockReset();
     cancelWaitMock.mockReset();
     getTrack.mockReset();
+    lookupReleasesMock.mockReset();
   });
 
   afterEach(() => {
@@ -675,4 +678,200 @@ describe('LidarrReviewDialog', () => {
       }).toEqual({ cancel: true, close: true });
     });
   });
+
+  describe('finding a release myself', () => {
+    const irateTrack = (position: number, title: string): PlaylistTrackSummary => ({
+      ...playlistTrack(position),
+      title,
+      artists: ['Irate (NYC)'],
+      album: '1134',
+    });
+
+    const irateRelease: LidarrReleaseSummary = {
+      foreignAlbumId: 'irate-1134',
+      albumTitle: '11:34',
+      artistName: 'Irate',
+      artistDisambiguation: 'US hardcore band, NYC',
+      releaseType: 'Album',
+      year: 2019,
+      inLidarr: false,
+    };
+
+    const chosenOn = (position: number, overrides: Partial<NonNullable<ResolvedTrack['release']>> = {}): ResolvedTrack =>
+      resolvedOn(position, 'irate-1134', { albumTitle: '11:34', artistName: 'Irate', ...overrides });
+
+    const renderIrateNotFound = async (tracks: PlaylistTrackSummary[]): Promise<void> => {
+      fetchTracksMock.mockResolvedValue(tracks);
+      resolveMock.mockImplementation(async ({ positions, foreignAlbumId }) =>
+        foreignAlbumId === undefined ? positions.map((position) => unresolved(position, 'No release found')) : positions.map((position) => chosenOn(position)),
+      );
+      renderDialog();
+      await screen.findByRole('region', { name: 'Not found in Lidarr' });
+    };
+
+    const searchBox = (): HTMLInputElement => screen.getByRole('searchbox') as HTMLInputElement;
+
+    it('fills the search in with the artist without its qualifier and the album', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+
+      expect(searchBox().value).toBe('Irate 1134');
+    });
+
+    it('moves focus to the search box when it opens', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+
+      expect(document.activeElement).toBe(searchBox());
+    });
+
+    it('searches Lidarr for the term when the form is submitted, as Enter does', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.change(searchBox(), { target: { value: 'Irate 11:34' } });
+
+      fireEvent.submit(searchBox());
+
+      await vi.waitFor(() => expect(lookupReleasesMock).toHaveBeenCalledWith('Irate 11:34', 'secret-code', expect.any(AbortSignal)));
+    });
+
+    it('lists each result with its artist, disambiguation, year and type, and announces how many there are', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      const results = await screen.findByRole('list', { name: 'Releases found in Lidarr' });
+      expect({
+        text: results.textContent,
+        status: screen.getAllByRole('status').map((status) => status.textContent).filter((text) => text !== ''),
+      }).toEqual({
+        text: '11:34Irate · US hardcore band, NYC2019 · AlbumPick',
+        status: ['1 release found'],
+      });
+    });
+
+    it('says when nothing was found', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      lookupReleasesMock.mockResolvedValue([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      expect(await screen.findByText('Nothing found in Lidarr — try a different search, or Add to MusicBrainz')).toBeTruthy();
+    });
+
+    it('announces a failed search as an alert', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      lookupReleasesMock.mockRejectedValue(new Error('Lidarr search failed: Lidarr could not be reached'));
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      expect((await screen.findByRole('alert')).textContent).toBe('Lidarr search failed: Lidarr could not be reached');
+    });
+
+    it('turns a not-found song into a ticked release row when a result is picked', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      const checkbox = (await screen.findByRole('checkbox', { name: 'Request 11:34' })) as HTMLInputElement;
+      expect({ ticked: checkbox.checked, notFound: screen.queryByRole('region', { name: 'Not found in Lidarr' }) }).toEqual({
+        ticked: true,
+        notFound: null,
+      });
+    });
+
+    it('puts every song of an album group on the picked release', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges'), irateTrack(1, 'Last Chance')]);
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      const row = await screen.findByRole('group', { name: '11:34' });
+      expect({
+        asked: resolveMock.mock.calls.at(-1)?.[0],
+        songs: within(row).getAllByRole('listitem').map((item) => item.textContent),
+      }).toEqual({
+        asked: { spotifyPlaylistId: 'playlist-1', positions: [0, 1], mode: 'full-release', foreignAlbumId: 'irate-1134' },
+        songs: ['Burning Bridges — Irate (NYC)', 'Last Chance — Irate (NYC)'],
+      });
+    });
+
+    it('replaces the release of a found row with the one picked', async () => {
+      fetchTracksMock.mockResolvedValue([irateTrack(0, 'Burning Bridges')]);
+      resolveMock.mockImplementation(async ({ positions, foreignAlbumId }) =>
+        positions.map((position) => (foreignAlbumId === undefined ? resolvedOn(position, 'wrong-album') : chosenOn(position))),
+      );
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      renderDialog();
+      fireEvent.click(await screen.findByRole('button', { name: 'Wrong release? Choose another instead of Title wrong-album' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      await screen.findByRole('group', { name: '11:34' });
+      expect(screen.queryByRole('group', { name: 'Title wrong-album' })).toBeNull();
+    });
+
+    it('blocks a picked release whose artist clashes with a library artist', async () => {
+      const blockedReason = 'Lidarr already has a different artist called "Irate"; adding another would block its imports';
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      resolveMock.mockImplementation(async ({ positions }) => positions.map((position) => chosenOn(position, { blockedReason })));
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      const checkbox = (await screen.findByRole('checkbox', { name: 'Request 11:34' })) as HTMLInputElement;
+      expect({ ticked: checkbox.checked, disabled: checkbox.disabled, reason: screen.getByText(blockedReason) !== null }).toEqual({
+        ticked: false,
+        disabled: true,
+        reason: true,
+      });
+    });
+
+    it('shows why a pick was refused and keeps the song not found', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      resolveMock.mockImplementation(async ({ positions }) =>
+        positions.map((position) => ({ ...unresolved(position, 'Lidarr could not find this release'), errorKind: 'permanent' as const })),
+      );
+      lookupReleasesMock.mockResolvedValue([irateRelease]);
+      fireEvent.click(screen.getByRole('button', { name: 'Find it myself' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Pick 11:34 by Irate' }));
+
+      expect((await screen.findByRole('alert')).textContent).toBe('Lidarr could not find this release');
+      expect(screen.getByRole('region', { name: 'Not found in Lidarr' })).toBeTruthy();
+    });
+
+    it('closes the search on Cancel and leaves the row as it was', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+      const trigger = screen.getByRole('button', { name: 'Find it myself' });
+      fireEvent.click(trigger);
+      const region = screen.getByRole('region', { name: 'Not found in Lidarr' });
+
+      fireEvent.click(within(region).getByRole('button', { name: 'Cancel' }));
+
+      expect({
+        search: screen.queryByRole('searchbox'),
+        focused: document.activeElement === trigger,
+        song: within(region).getByText('Burning Bridges') !== null,
+        resolves: resolveMock.mock.calls.length,
+      }).toEqual({ search: null, focused: true, song: true, resolves: 1 });
+    });
+  });
 });
+

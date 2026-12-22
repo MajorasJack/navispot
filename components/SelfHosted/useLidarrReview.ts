@@ -108,6 +108,8 @@ export interface LidarrReview {
   submit: () => Promise<SubmittedRequests | null>
   addToMusicBrainz: (positions: readonly number[], tab: HarmonyTab | null) => Promise<void>
   undoWait: (position: number) => Promise<void>
+  /** Puts the songs at `positions` on the release the user chose; resolves with why it could not, or null. */
+  pickRelease: (positions: readonly number[], foreignAlbumId: string) => Promise<string | null>
 }
 
 export interface LidarrReviewOptions {
@@ -227,6 +229,11 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * A song the server reports as no longer missing drops out of the review.
  * `switchMode` re-resolves one row's songs in the other mode and regroups
  * them; a song the new mode finds no release for keeps its current release and the reason is shown in `error`.
+ * `pickRelease` asks the server to resolve the given songs to a release the user found themselves, in the mode
+ * of the first of them; the server only offers a release Lidarr's lookup knows, with the usual checks, so a
+ * picked release becomes an ordinary row (ticked unless blocked, downloaded or waiting for import). Songs it
+ * could not be picked for stay as they were, and the reason is the resolved value; a failed request resolves
+ * with its message. Neither sets `error`.
  * `submit` sends the ticked rows' songs and resolves with the request ids and how many songs the server
  * linked to them, or null on failure with the server's message in `error`. Unmounting aborts every request in flight.
  */
@@ -583,6 +590,29 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     [songFor, accessCode],
   )
 
+  const pickRelease = useCallback(
+    async (positions: readonly number[], foreignAlbumId: string): Promise<string | null> => {
+      const { signal } = controllerRef.current
+      const mode = modeOf(modes, positions[0])
+
+      try {
+        const resolved: ResolvedTrack[] = []
+        for (const batch of chunk(positions, RESOLVE_BATCH_SIZE)) {
+          resolved.push(...(await resolveMissing({ spotifyPlaylistId, positions: batch, mode, foreignAlbumId }, accessCode, signal)))
+        }
+        if (signal.aborted) return null
+        const found = resolved.filter((result) => result.release !== null)
+        const missed = resolved.filter((result) => result.release === null && !isNotMissing(result))
+        setResults((current) => withResults(current, [...found, ...resolved.filter(isNotMissing)]))
+        setModes((current) => new Map([...current, ...found.map((result): [number, ReleaseMode] => [result.position, mode])]))
+        return missed.length === 0 ? null : [...new Set(missed.map((result) => result.error ?? "No release found"))].join(". ")
+      } catch (pickError) {
+        return signal.aborted ? null : describeError(pickError)
+      }
+    },
+    [modes, spotifyPlaylistId, accessCode],
+  )
+
   return {
     phase,
     progress,
@@ -603,6 +633,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     submit,
     addToMusicBrainz,
     undoWait,
+    pickRelease,
   }
 }
 

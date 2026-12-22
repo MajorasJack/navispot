@@ -218,6 +218,94 @@ describe('useLidarrReview', () => {
     expect(submitted).toEqual({ requestIds: [21, 22], linkedTracks: 2 });
   });
 
+  describe('picking a release by hand', () => {
+    it('asks the server for the chosen release for the given songs', async () => {
+      const { result } = await renderNotFoundReview([playlistTrack(0), playlistTrack(1)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'chosen-album'), resolvedOn(1, 'chosen-album')]);
+
+      await act(async () => {
+        await result.current.pickRelease([0, 1], 'chosen-album');
+      });
+
+      expect(resolveMock.mock.calls.at(-1)?.[0]).toEqual({
+        spotifyPlaylistId: 'playlist-1',
+        positions: [0, 1],
+        mode: 'full-release',
+        foreignAlbumId: 'chosen-album',
+      });
+    });
+
+    it('turns not-found songs into one ticked row for the chosen release', async () => {
+      const { result } = await renderNotFoundReview([playlistTrack(0), playlistTrack(1)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'chosen-album'), resolvedOn(1, 'chosen-album')]);
+
+      await act(async () => {
+        await result.current.pickRelease([0, 1], 'chosen-album');
+      });
+
+      expect({
+        rows: result.current.rows.map((row) => [row.foreignAlbumId, row.isTicked, row.songs.map((song) => song.position)]),
+        notFound: result.current.notFound.length,
+      }).toEqual({ rows: [['chosen-album', true, [0, 1]]], notFound: 0 });
+    });
+
+    it('moves the songs of a found row to the chosen release', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'wrong-album'), resolvedOn(1, 'other-album')]);
+      const { result } = renderReview();
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      resolveMock.mockResolvedValue([resolvedOn(0, 'right-album')]);
+
+      await act(async () => {
+        await result.current.pickRelease([0], 'right-album');
+      });
+
+      expect(result.current.rows.map((row) => row.foreignAlbumId)).toEqual(['right-album', 'other-album']);
+    });
+
+    it('shows a chosen release that clashes with a library artist as blocked and unticked', async () => {
+      const blockedReason = 'Lidarr already has a different artist called "Irate"; adding another would block its imports';
+      const { result } = await renderNotFoundReview([playlistTrack(0)]);
+      resolveMock.mockResolvedValue([resolvedOn(0, 'clashing-album', { blockedReason })]);
+
+      await act(async () => {
+        await result.current.pickRelease([0], 'clashing-album');
+      });
+
+      expect(result.current.rows.map((row) => [row.blockedReason, row.isTicked])).toEqual([[blockedReason, false]]);
+    });
+
+    it('keeps the songs as they were and resolves with the reason when the release is refused', async () => {
+      const { result } = await renderNotFoundReview([playlistTrack(0)]);
+      resolveMock.mockResolvedValue([
+        { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not find this release', errorKind: 'permanent' },
+      ]);
+
+      let reason: string | null = null;
+      await act(async () => {
+        reason = await result.current.pickRelease([0], 'made-up');
+      });
+
+      expect({ reason, notFound: result.current.notFound.map((song) => [song.position, song.error]), error: result.current.error }).toEqual({
+        reason: 'Lidarr could not find this release',
+        notFound: [[0, null]],
+        error: null,
+      });
+    });
+
+    it('resolves with the message when the request fails', async () => {
+      const { result } = await renderNotFoundReview([playlistTrack(0)]);
+      resolveMock.mockRejectedValue(new SyncRequestError('Lidarr is not configured', 409));
+
+      let reason: string | null = null;
+      await act(async () => {
+        reason = await result.current.pickRelease([0], 'chosen-album');
+      });
+
+      expect(reason).toBe('Lidarr is not configured');
+    });
+  });
+
   it('lists temporary failures apart from songs that were not found', async () => {
     fetchTracksMock.mockResolvedValue([playlistTrack(0), playlistTrack(1)]);
     resolveMock.mockResolvedValue([busyOn(0), notFoundOn(1)]);

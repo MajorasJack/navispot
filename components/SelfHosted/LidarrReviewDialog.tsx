@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, type ReactNode } from "react"
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { useToast } from "@/components/Toast"
 import {
@@ -13,6 +13,9 @@ import {
 import type { ReleaseMode } from "@/lib/self-hosted/sync/types"
 import { spotifyClient, type SpotifyClient } from "@/lib/spotify/client"
 import { useModalFocus } from "@/components/SelfHosted/useModalFocus"
+import { ReleaseSearch } from "@/components/SelfHosted/ReleaseSearch"
+import { withoutArtistQualifier } from "@/lib/matching/fuzzy"
+import type { LidarrReleaseSummary } from "@/lib/self-hosted/sync/types"
 
 export interface LidarrReviewDialogProps {
   spotifyPlaylistId: string
@@ -59,9 +62,11 @@ interface ReleaseRowProps {
   isDisabled: boolean
   onToggle: () => void
   onSwitchMode: (mode: ReleaseMode) => void
+  onChooseAnother: (event: MouseEvent<HTMLButtonElement>) => void
+  search: ReactNode
 }
 
-const ReleaseRow = ({ row, lidarrUrl, isDisabled, onToggle, onSwitchMode }: ReleaseRowProps): React.JSX.Element => (
+const ReleaseRow = ({ row, lidarrUrl, isDisabled, onToggle, onSwitchMode, onChooseAnother, search }: ReleaseRowProps): React.JSX.Element => (
   <li
     role="group"
     aria-label={row.albumTitle}
@@ -122,6 +127,16 @@ const ReleaseRow = ({ row, lidarrUrl, isDisabled, onToggle, onSwitchMode }: Rele
           </button>
         ))}
       </div>
+      <button
+        type="button"
+        onClick={onChooseAnother}
+        disabled={isDisabled || row.isSwitching}
+        aria-label={`Wrong release? Choose another instead of ${row.albumTitle}`}
+        className="block text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        Wrong release? Choose another
+      </button>
+      {search}
     </div>
   </li>
 )
@@ -160,18 +175,22 @@ const AlbumError = ({ error }: { error: string | null }): React.JSX.Element | nu
 interface NotFoundListProps {
   albums: NotFoundAlbum[]
   renderAction: (album: NotFoundAlbum) => ReactNode
+  renderBelow: (album: NotFoundAlbum) => ReactNode
 }
 
-const NotFoundList = ({ albums, renderAction }: NotFoundListProps): React.JSX.Element => (
+const NotFoundList = ({ albums, renderAction, renderBelow }: NotFoundListProps): React.JSX.Element => (
   <ul className="space-y-2 text-xs text-zinc-600 dark:text-zinc-400">
     {albums.map((album) =>
       album.songs.length === 1 ? (
-        <li key={album.key} className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            {songLine(album.songs[0])}
-            <AlbumError error={album.error} />
+        <li key={album.key}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              {songLine(album.songs[0])}
+              <AlbumError error={album.error} />
+            </div>
+            {renderAction(album)}
           </div>
-          {renderAction(album)}
+          {renderBelow(album)}
         </li>
       ) : (
         <li
@@ -193,11 +212,23 @@ const NotFoundList = ({ albums, renderAction }: NotFoundListProps): React.JSX.El
             ))}
           </ul>
           <AlbumError error={album.error} />
+          {renderBelow(album)}
         </li>
       ),
     )}
   </ul>
 )
+
+/** Which row's own search is open, and the songs a picked release is for. */
+interface OpenSearch {
+  key: string
+  positions: number[]
+  initialTerm: string
+  label: string
+}
+
+const searchTermFor = (artist: string, album: string, title: string): string =>
+  `${withoutArtistQualifier(artist)} ${album.trim() === "" ? title : album}`.trim()
 
 /**
  * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
@@ -209,6 +240,11 @@ const NotFoundList = ({ albums, renderAction }: NotFoundListProps): React.JSX.El
  * grouped by album and first artist, and each album gets one Add to MusicBrainz, which opens Harmony in a new
  * tab and moves its songs to Waiting for MusicBrainz, where Undo puts each back; a song whose wait could not be
  * started stays in its album with the reason.
+ *
+ * Every not-found album also gets Find it myself, and every release row Wrong release? Choose another; both open
+ * a search of Lidarr under the row, filled in with the artist (without a qualifier such as "(NYC)") and the album
+ * name. Picking a result puts the row's songs on that release, which the server checks like any it finds, so it
+ * shows as an ordinary release row; Cancel closes the search and gives focus back to the link that opened it.
  *
  * The dialog is modal: it renders into `document.body`, the rest of the page is inert while it is open, Tab
  * stays inside it, and focus goes back to the button that opened it on close. Closing the dialog, by Cancel,
@@ -232,6 +268,38 @@ export function LidarrReviewDialog({
   const isBusy = review.phase !== "ready" || review.isSubmitting || review.isRetrying
   const trapTab = useModalFocus(rootRef, panelRef)
   const isClosable = !review.isSubmitting
+  const [openSearch, setOpenSearch] = useState<OpenSearch | null>(null)
+  const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
+
+  const startSearch = (event: MouseEvent<HTMLButtonElement>, search: OpenSearch): void => {
+    searchTriggerRef.current = event.currentTarget
+    setOpenSearch(search)
+  }
+
+  const cancelSearch = (): void => {
+    setOpenSearch(null)
+    searchTriggerRef.current?.focus()
+  }
+
+  const pickFromSearch = async (search: OpenSearch, release: LidarrReleaseSummary): Promise<string | null> => {
+    const reason = await review.pickRelease(search.positions, release.foreignAlbumId)
+    if (reason !== null) return reason
+    setOpenSearch(null)
+    panelRef.current?.focus()
+    return null
+  }
+
+  const renderSearch = (key: string): ReactNode =>
+    openSearch?.key === key && (
+      <ReleaseSearch
+        initialTerm={openSearch.initialTerm}
+        label={openSearch.label}
+        accessCode={accessCode}
+        isDisabled={isBusy}
+        onPick={(release) => pickFromSearch(openSearch, release)}
+        onCancel={cancelSearch}
+      />
+    )
   const closeIfAllowed = (): void => {
     if (isClosable) onClose()
   }
@@ -264,18 +332,39 @@ export function LidarrReviewDialog({
     )
   }
 
-  const renderAddToMusicBrainz = (album: NotFoundAlbum): ReactNode =>
-    harmonyUrl && (
+  const albumSearchKey = (album: NotFoundAlbum): string => `album:${album.key}`
+
+  const renderNotFoundActions = (album: NotFoundAlbum): ReactNode => (
+    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
       <button
         type="button"
-        onClick={() => handleAddToMusicBrainz(album)}
-        disabled={isBusy || album.isUpdatingWait || album.hasNoSpotifyAlbum}
-        title={album.hasNoSpotifyAlbum ? (album.songs.length === 1 ? NO_SPOTIFY_ALBUM_TITLE : NO_SPOTIFY_ALBUMS_TITLE) : undefined}
-        className={`shrink-0 ${SMALL_BUTTON_CLASSES}`}
+        onClick={(event) =>
+          startSearch(event, {
+            key: albumSearchKey(album),
+            positions: album.songs.map((song) => song.position),
+            initialTerm: searchTermFor(album.artist, album.album, album.songs[0].title),
+            label: `Find the release for ${album.songs.length === 1 ? album.songs[0].title : album.album}`,
+          })
+        }
+        disabled={isBusy || album.isUpdatingWait}
+        aria-expanded={openSearch?.key === albumSearchKey(album)}
+        className={SMALL_BUTTON_CLASSES}
       >
-        Add to MusicBrainz
+        Find it myself
       </button>
-    )
+      {harmonyUrl && (
+        <button
+          type="button"
+          onClick={() => handleAddToMusicBrainz(album)}
+          disabled={isBusy || album.isUpdatingWait || album.hasNoSpotifyAlbum}
+          title={album.hasNoSpotifyAlbum ? (album.songs.length === 1 ? NO_SPOTIFY_ALBUM_TITLE : NO_SPOTIFY_ALBUMS_TITLE) : undefined}
+          className={SMALL_BUTTON_CLASSES}
+        >
+          Add to MusicBrainz
+        </button>
+      )}
+    </div>
+  )
 
   const renderUndo = (song: UnresolvedSong): ReactNode => (
     <button
@@ -378,6 +467,15 @@ export function LidarrReviewDialog({
                   isDisabled={isBusy}
                   onToggle={() => review.toggleRow(row.foreignAlbumId)}
                   onSwitchMode={(mode) => void review.switchMode(row.foreignAlbumId, mode)}
+                  onChooseAnother={(event) =>
+                    startSearch(event, {
+                      key: `release:${row.foreignAlbumId}`,
+                      positions: row.songs.map((song) => song.position),
+                      initialTerm: searchTermFor(row.songs[0]?.artists[0] ?? row.artistName, row.songs[0]?.album ?? row.albumTitle, row.songs[0]?.title ?? ""),
+                      label: `Find another release for ${row.albumTitle}`,
+                    })
+                  }
+                  search={renderSearch(`release:${row.foreignAlbumId}`)}
                 />
               ))}
             </ul>
@@ -405,7 +503,11 @@ export function LidarrReviewDialog({
               <h3 id="lidarr-not-found-title" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
                 Not found in Lidarr
               </h3>
-              <NotFoundList albums={review.notFoundAlbums} renderAction={renderAddToMusicBrainz} />
+              <NotFoundList
+                albums={review.notFoundAlbums}
+                renderAction={renderNotFoundActions}
+                renderBelow={(album) => renderSearch(albumSearchKey(album))}
+              />
             </section>
           )}
           {review.waiting.length > 0 && (
