@@ -2,8 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { findHarmonyLink } from "@/lib/self-hosted/harmony-link"
-import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from "@/lib/self-hosted/lidarr-client"
-import { fetchSyncedPlaylists } from "@/lib/self-hosted/sync-client"
+import {
+  cancelWait,
+  fetchPlaylistTracks,
+  fetchWaits,
+  resolveMissing,
+  startWait,
+  submitRequests,
+  type SubmittedRequests,
+} from "@/lib/self-hosted/lidarr-client"
+import { fetchSyncedPlaylists, isAuthFailure, SyncRequestError } from "@/lib/self-hosted/sync-client"
 import type { ListedWait, ReleaseMode, RequestItem, ResolvedTrack } from "@/lib/self-hosted/sync/types"
 import type { SpotifyClient } from "@/lib/spotify/client"
 
@@ -97,7 +105,7 @@ export interface LidarrReview {
   toggleRow: (foreignAlbumId: string) => void
   switchMode: (foreignAlbumId: string, mode: ReleaseMode) => Promise<void>
   retryBusy: () => Promise<void>
-  submit: () => Promise<number[] | null>
+  submit: () => Promise<SubmittedRequests | null>
   addToMusicBrainz: (positions: readonly number[], tab: HarmonyTab | null) => Promise<void>
   undoWait: (position: number) => Promise<void>
 }
@@ -113,6 +121,26 @@ const chunk = <T>(items: readonly T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size))
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Says whether a failed resolve request may work if tried again: the network dropped it, or the server or a
+ * service behind it was busy or unreachable (a 5xx or 408).
+ */
+const isTemporaryRequestFailure = (error: unknown): boolean =>
+  !(error instanceof SyncRequestError) || error.status >= 500 || error.status === 408
+
+/** Gives every position of a batch whose resolve request failed a result carrying that failure. */
+const failedBatch = (positions: readonly number[], error: unknown): ResolvedTrack[] =>
+  positions.map(
+    (position): ResolvedTrack => ({
+      position,
+      release: null,
+      foundBy: null,
+      fellBackToAlbum: false,
+      error: describeError(error),
+      errorKind: isTemporaryRequestFailure(error) ? "temporary" : "permanent",
+    }),
+  )
 
 const isNotMissing = (result: ResolvedTrack): boolean => result.errorKind === "not-missing"
 
@@ -177,7 +205,11 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * one row per release (`foreignAlbumId`), ticked unless the release is already downloaded or blocked (its
  * `blockedReason` says why it cannot be requested, and it cannot be ticked). Songs whose lookup failed
  * temporarily, as MusicBrainz or Lidarr was busy, are listed in `busy`, and `retryBusy` resolves just those
- * again in their current mode and merges the results. When the first look-up leaves songs busy, the review
+ * again in their current mode and merges the results. A batch whose request fails does not stop the others:
+ * its songs are `busy` when the failure may pass (a 5xx, 408 or dropped connection) and otherwise listed with
+ * the error; a refused or rate-limited access code stops the look-up, lists every song not yet looked up with
+ * the error and shows it in `error`. `retryBusy` likewise carries on past a failed batch, showing the last
+ * failure in `error`. When the first look-up leaves songs busy, the review
  * waits `AUTO_RETRY_DELAY_MS` and runs `retryBusy` once by itself, with `isRetryingAutomatically` set from the
  * wait until that retry ends; pressing `retryBusy` during the wait replaces the automatic retry, and unmounting
  * cancels it. Other songs with no release are listed in `notFound`, or
@@ -195,8 +227,8 @@ const loadWaitingTrackKeys = async (accessCode: string, signal: AbortSignal): Pr
  * A song the server reports as no longer missing drops out of the review.
  * `switchMode` re-resolves one row's songs in the other mode and regroups
  * them; a song the new mode finds no release for keeps its current release and the reason is shown in `error`.
- * `submit` sends the ticked rows' songs and resolves with the request ids, or null on failure with the
- * server's message in `error`. Unmounting aborts every request in flight.
+ * `submit` sends the ticked rows' songs and resolves with the request ids and how many songs the server
+ * linked to them, or null on failure with the server's message in `error`. Unmounting aborts every request in flight.
  */
 export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmonyUrl }: LidarrReviewOptions): LidarrReview => {
   const [phase, setPhase] = useState<ReviewPhase>("loading")
@@ -252,8 +284,22 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
         setPhase("resolving")
 
         let resolvedSoFar: ReadonlyMap<number, ResolvedTrack> = new Map()
-        for (const positions of chunk(missingTracks.map((track) => track.position), RESOLVE_BATCH_SIZE)) {
-          const resolved = await resolveMissing({ spotifyPlaylistId, positions, mode: "full-release" }, accessCode, controller.signal)
+        const batches = chunk(missingTracks.map((track) => track.position), RESOLVE_BATCH_SIZE)
+        for (const [batchIndex, positions] of batches.entries()) {
+          let resolved: ResolvedTrack[]
+          try {
+            resolved = await resolveMissing({ spotifyPlaylistId, positions, mode: "full-release" }, accessCode, controller.signal)
+          } catch (batchError) {
+            if (controller.signal.aborted) throw batchError
+            if (isAuthFailure(batchError)) {
+              const unresolved = failedBatch(batches.slice(batchIndex).flat(), batchError)
+              setResults((current) => withResults(current, unresolved))
+              setProgress((current) => ({ ...current, done: current.total }))
+              setError(describeError(batchError))
+              break
+            }
+            resolved = failedBatch(positions, batchError)
+          }
           resolvedSoFar = withResults(resolvedSoFar, resolved)
           setResults((current) => withResults(current, resolved))
           setProgress((current) => ({ ...current, done: current.done + positions.length }))
@@ -364,14 +410,20 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     setIsRetrying(true)
 
     try {
-      for (const [mode, positions] of positionsByMode) {
+      let lastFailure: unknown = null
+      retrying: for (const [mode, positions] of positionsByMode) {
         for (const batch of chunk(positions, RESOLVE_BATCH_SIZE)) {
-          const resolved = await resolveMissing({ spotifyPlaylistId, positions: batch, mode }, accessCode, signal)
-          setResults((current) => withResults(current, resolved))
+          try {
+            const resolved = await resolveMissing({ spotifyPlaylistId, positions: batch, mode }, accessCode, signal)
+            setResults((current) => withResults(current, resolved))
+          } catch (batchError) {
+            if (signal.aborted) return
+            lastFailure = batchError
+            if (isAuthFailure(batchError)) break retrying
+          }
         }
       }
-    } catch (retryError) {
-      if (!signal.aborted) setError(describeError(retryError))
+      if (lastFailure !== null && !signal.aborted) setError(describeError(lastFailure))
     } finally {
       if (!signal.aborted) setIsRetrying(false)
     }
@@ -425,7 +477,7 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
     [rows, spotifyPlaylistId, accessCode, songFor],
   )
 
-  const submit = useCallback(async (): Promise<number[] | null> => {
+  const submit = useCallback(async (): Promise<SubmittedRequests | null> => {
     const { signal } = controllerRef.current
     const items = rows
       .filter((row) => row.isTicked)
@@ -445,11 +497,13 @@ export const useLidarrReview = ({ spotifyPlaylistId, accessCode, spotify, harmon
 
     try {
       const requestIds = new Set<number>()
+      let linkedTracks = 0
       for (const batch of chunk(items, REQUEST_BATCH_SIZE)) {
         const submitted = await submitRequests({ spotifyPlaylistId, items: batch }, accessCode, signal)
         submitted.requestIds.forEach((requestId) => requestIds.add(requestId))
+        linkedTracks += submitted.linkedTracks
       }
-      return [...requestIds]
+      return { requestIds: [...requestIds], linkedTracks }
     } catch (submitError) {
       if (!signal.aborted) setError(describeError(submitError))
       return null

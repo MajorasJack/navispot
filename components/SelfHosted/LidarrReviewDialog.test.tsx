@@ -351,7 +351,7 @@ describe('LidarrReviewDialog', () => {
 
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(showSuccess).toHaveBeenCalledWith('Asked Lidarr for 2 releases');
-    expect(onRequested).toHaveBeenCalled();
+    expect(onRequested).toHaveBeenCalledWith(2);
   });
 
   it('disables Confirm and the switching row\'s checkbox while a row switches mode', async () => {

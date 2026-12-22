@@ -81,7 +81,7 @@ export function SelectedPlaylistsPanel({
   const canFindMissingSongs = isLidarrAuthorised(serverSync) && !isExporting
   const syncedNotFoundCounts = useSyncedNotFoundCounts(canFindMissingSongs, serverSync?.accessCode ?? "")
   const needsYou = useNeedsYou(isLidarrAuthorised(serverSync), serverSync?.accessCode ?? "")
-  const [requestedPlaylistIds, setRequestedPlaylistIds] = useState<ReadonlySet<string>>(new Set())
+  const [requestedSongCounts, setRequestedSongCounts] = useState<ReadonlyMap<string, number>>(new Map())
   const lastWarmedAtRef = useRef<Map<string, number>>(new Map())
   const warmUpReview = (spotifyPlaylistId: string): void => {
     if (!canFindMissingSongs || !serverSync) return
@@ -111,14 +111,20 @@ export function SelectedPlaylistsPanel({
   }, [canFindMissingSongs])
   const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
   const markReviewedPlaylistRequested = useCallback(
-    (): void =>
-      setRequestedPlaylistIds((current) => (reviewedPlaylist ? new Set(current).add(reviewedPlaylist.id) : current)),
+    (requestedSongCount: number): void =>
+      setRequestedSongCounts((current) =>
+        reviewedPlaylist
+          ? new Map(current).set(reviewedPlaylist.id, (current.get(reviewedPlaylist.id) ?? 0) + requestedSongCount)
+          : current,
+      ),
     [reviewedPlaylist],
   )
-  const missingSongCount = (playlist: SelectedPlaylist): number => {
-    if (requestedPlaylistIds.has(playlist.id)) return 0
-    return playlist.isServerExport ? playlist.unmatched : (syncedNotFoundCounts.get(playlist.id) ?? 0)
-  }
+  const missingSongCount = (playlist: SelectedPlaylist): number =>
+    Math.max(
+      0,
+      (playlist.isServerExport ? playlist.unmatched : (syncedNotFoundCounts.get(playlist.id) ?? 0)) -
+        (requestedSongCounts.get(playlist.id) ?? 0),
+    )
 
   const allChecked =
     selectedPlaylists.length > 0 &&

@@ -22,7 +22,8 @@ export interface LidarrReviewDialogProps {
   lidarrUrl?: string | null
   spotify?: Pick<SpotifyClient, "getTrack">
   onClose: () => void
-  onRequested?: () => void
+  /** Called after a confirm that requested something, with how many of the playlist's songs were requested. */
+  onRequested?: (requestedSongCount: number) => void
 }
 
 const WAITING_FOR_IMPORT_LABEL = "Downloaded, waiting for import in Lidarr"
@@ -237,14 +238,14 @@ export function LidarrReviewDialog({
   }, [onClose])
 
   const handleConfirm = async (): Promise<void> => {
-    const requestIds = await review.submit()
-    if (requestIds === null) return
-    if (requestIds.length === 0) {
+    const submitted = await review.submit()
+    if (submitted === null) return
+    if (submitted.requestIds.length === 0) {
       toast.showError("Nothing to request: these songs are no longer missing")
       return
     }
-    toast.showSuccess(`Asked Lidarr for ${countOf(requestIds.length, "release")}`)
-    onRequested?.()
+    toast.showSuccess(`Asked Lidarr for ${countOf(submitted.requestIds.length, "release")}`)
+    onRequested?.(submitted.linkedTracks)
     onClose()
   }
 

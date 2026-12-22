@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { useLidarrReview, type HarmonyTab } from './useLidarrReview';
 import { cancelWait, fetchPlaylistTracks, fetchWaits, resolveMissing, startWait, submitRequests } from '@/lib/self-hosted/lidarr-client';
 import type { ListedWait, PlaylistTrackSummary, ReleaseMode, ResolvedTrack, TrackState } from '@/lib/self-hosted/sync/types';
+import { SyncRequestError } from '@/lib/self-hosted/sync-client';
 import type { SpotifyTrack } from '@/types/spotify';
 
 vi.mock('@/lib/self-hosted/lidarr-client', () => ({
@@ -188,7 +189,9 @@ describe('useLidarrReview', () => {
     await waitFor(() => expect(result.current.phase).toBe('ready'));
     act(() => result.current.toggleRow('unticked-album'));
 
-    await act(() => result.current.submit());
+    await act(async () => {
+      await result.current.submit();
+    });
 
     expect(submitMock).toHaveBeenCalledWith(
       {
@@ -198,6 +201,21 @@ describe('useLidarrReview', () => {
       'secret-code',
       expect.any(AbortSignal),
     );
+  });
+
+  it('resolves with the request ids and how many songs were linked', async () => {
+    fetchTracksMock.mockResolvedValue(Array.from({ length: 3 }, (_, index) => playlistTrack(index)));
+    resolveMock.mockResolvedValue([resolvedOn(0, 'first-album'), resolvedOn(1, 'first-album'), resolvedOn(2, 'second-album')]);
+    submitMock.mockResolvedValue({ requestIds: [21, 22], linkedTracks: 2 });
+    const { result } = renderReview();
+    await waitFor(() => expect(result.current.phase).toBe('ready'));
+
+    let submitted: Awaited<ReturnType<typeof result.current.submit>> = null;
+    await act(async () => {
+      submitted = await result.current.submit();
+    });
+
+    expect(submitted).toEqual({ requestIds: [21, 22], linkedTracks: 2 });
   });
 
   it('lists temporary failures apart from songs that were not found', async () => {
@@ -211,6 +229,110 @@ describe('useLidarrReview', () => {
       busy: result.current.busy.map((song) => song.position),
       notFound: result.current.notFound.map((song) => song.position),
     }).toEqual({ busy: [0], notFound: [1] });
+  });
+
+  describe('when a batch of the first look-up fails', () => {
+    const sevenTracks = (): PlaylistTrackSummary[] => Array.from({ length: 7 }, (_, index) => playlistTrack(index));
+
+    it('carries on with the later batches', async () => {
+      fetchTracksMock.mockResolvedValue(sevenTracks());
+      resolveMock
+        .mockRejectedValueOnce(new SyncRequestError('Lidarr could not be reached', 502))
+        .mockImplementationOnce(resolveEachOn((position) => `album-${position}`));
+
+      const { result } = renderReview();
+
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      expect(result.current.rows.map((row) => row.foreignAlbumId)).toEqual(['album-5', 'album-6']);
+    });
+
+    it('lists the songs of a batch that failed temporarily as busy', async () => {
+      fetchTracksMock.mockResolvedValue(sevenTracks());
+      resolveMock
+        .mockRejectedValueOnce(new SyncRequestError('Lidarr could not be reached', 502))
+        .mockImplementationOnce(resolveEachOn((position) => `album-${position}`));
+
+      const { result } = renderReview();
+
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      expect(result.current.busy.map((song) => [song.position, song.error])).toEqual([
+        [0, 'Lidarr could not be reached'],
+        [1, 'Lidarr could not be reached'],
+        [2, 'Lidarr could not be reached'],
+        [3, 'Lidarr could not be reached'],
+        [4, 'Lidarr could not be reached'],
+      ]);
+    });
+
+    it('lists the songs of a batch the network dropped as busy', async () => {
+      fetchTracksMock.mockResolvedValue([playlistTrack(0)]);
+      resolveMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      const { result } = renderReview();
+
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      expect(result.current.busy.map((song) => song.position)).toEqual([0]);
+    });
+
+    it('lists the songs of a batch the server refused with their error', async () => {
+      fetchTracksMock.mockResolvedValue(sevenTracks());
+      resolveMock
+        .mockImplementationOnce(resolveEachOn((position) => `album-${position}`))
+        .mockRejectedValueOnce(new SyncRequestError('Invalid positions', 400));
+
+      const { result } = renderReview();
+
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      expect(result.current.notFound.map((song) => [song.position, song.error])).toEqual([
+        [5, 'Invalid positions'],
+        [6, 'Invalid positions'],
+      ]);
+    });
+
+    it('stops looking up and shows the error when the access code is refused', async () => {
+      fetchTracksMock.mockResolvedValue(sevenTracks());
+      resolveMock.mockRejectedValue(new SyncRequestError('Access code required', 401));
+
+      const { result } = renderReview();
+
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      expect({ calls: resolveMock.mock.calls.length, error: result.current.error, notFound: result.current.notFound.length }).toEqual({
+        calls: 1,
+        error: 'Access code required',
+        notFound: 7,
+      });
+    });
+
+    it('counts the failed batch towards the progress', async () => {
+      fetchTracksMock.mockResolvedValue(sevenTracks());
+      resolveMock
+        .mockRejectedValueOnce(new SyncRequestError('Lidarr could not be reached', 502))
+        .mockImplementationOnce(resolveEachOn((position) => `album-${position}`));
+
+      const { result } = renderReview();
+
+      await waitFor(() => expect(result.current.phase).toBe('ready'));
+      expect(result.current.progress).toEqual({ done: 7, total: 7 });
+    });
+  });
+
+  it('carries on trying the busy songs again after one batch fails', async () => {
+    fetchTracksMock.mockResolvedValue(Array.from({ length: 7 }, (_, index) => playlistTrack(index)));
+    resolveMock
+      .mockResolvedValueOnce(Array.from({ length: 5 }, (_, index) => busyOn(index)))
+      .mockResolvedValueOnce([busyOn(5), busyOn(6)])
+      .mockRejectedValueOnce(new SyncRequestError('Lidarr could not be reached', 502))
+      .mockImplementationOnce(resolveEachOn((position) => `album-${position}`));
+    const { result } = renderReview();
+    await waitFor(() => expect(result.current.phase).toBe('ready'));
+
+    await act(() => result.current.retryBusy());
+
+    expect({
+      rows: result.current.rows.map((row) => row.foreignAlbumId),
+      busy: result.current.busy.map((song) => song.position),
+      error: result.current.error,
+    }).toEqual({ rows: ['album-5', 'album-6'], busy: [0, 1, 2, 3, 4], error: 'Lidarr could not be reached' });
   });
 
   it('tries again only the songs that failed temporarily and merges what it finds', async () => {

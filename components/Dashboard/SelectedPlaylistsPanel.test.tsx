@@ -5,6 +5,8 @@ import type { ServerSyncAvailability } from '@/components/SelfHosted/useServerSy
 import type { AttentionRequest, NeedsYouSummary, SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import type { LidarrCheck } from '@/lib/self-hosted/types';
 
+const reviewOutcome = vi.hoisted(() => ({ requestedSongCount: 0 }));
+
 vi.mock('@/components/SelfHosted/LidarrReviewDialog', () => ({
   LidarrReviewDialog: ({
     playlistName,
@@ -16,13 +18,13 @@ vi.mock('@/components/SelfHosted/LidarrReviewDialog', () => ({
     playlistName: string;
     harmonyUrl?: string | null;
     lidarrUrl?: string | null;
-    onRequested: () => void;
+    onRequested: (requestedSongCount: number) => void;
     onClose: () => void;
   }) => (
     <div role="dialog" aria-label={`Review ${playlistName}`} data-harmony-url={harmonyUrl ?? ''} data-lidarr-url={lidarrUrl ?? ''}>
       <button
         onClick={() => {
-          onRequested();
+          onRequested(reviewOutcome.requestedSongCount);
           onClose();
         }}
       >
@@ -107,6 +109,7 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
   const fetchMock = vi.fn();
 
   beforeEach(() => {
+    reviewOutcome.requestedSongCount = 0;
     fetchMock.mockImplementation(answerBy([]));
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -182,13 +185,36 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
     expect(screen.getByRole('button', { name: 'Find 1 missing song in Lidarr' })).toBeTruthy();
   });
 
-  it('hides the button for the rest of the session once the songs are requested', () => {
+  it('hides the button for the rest of the session once every missing song is requested', () => {
+    reviewOutcome.requestedSongCount = 3;
     renderPanel([exportedRow()], selfHosted(authorisedLidarr));
     fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm review' }));
 
     expect(screen.queryByRole('button', { name: /missing songs? in Lidarr/ })).toBeNull();
+  });
+
+  it('keeps the button for the songs a confirm left behind', () => {
+    reviewOutcome.requestedSongCount = 1;
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+    fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm review' }));
+
+    expect(screen.getByRole('button', { name: 'Find 2 missing songs in Lidarr' })).toBeTruthy();
+  });
+
+  it('counts down again on a second confirm', () => {
+    reviewOutcome.requestedSongCount = 1;
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+    fireEvent.click(screen.getByRole('button', { name: 'Find 3 missing songs in Lidarr' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm review' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find 2 missing songs in Lidarr' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm review' }));
+
+    expect(screen.getByRole('button', { name: 'Find 1 missing song in Lidarr' })).toBeTruthy();
   });
 
   it('shows a badge with how many entries need the user on the playlist row', async () => {
