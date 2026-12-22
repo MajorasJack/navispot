@@ -298,22 +298,6 @@ const advanceAttention = (
     : recheck(request, resumedState, STATUS_CHECK_MS, now)
 }
 
-const remonitorArtist = async (
-  lidarr: LidarrClient,
-  request: StoredRequest,
-  album: LidarrAlbum,
-  signal: AbortSignal,
-): Promise<void> => {
-  const artistId = request.lidarrArtistId ?? album.artistId ?? album.artist.id
-  if (album.artist.monitored !== false || artistId === undefined) return
-
-  try {
-    await lidarr.setArtistMonitored(artistId, signal)
-  } catch (error) {
-    if (!(error instanceof LidarrError) || isTransientLidarrError(error)) throw error
-  }
-}
-
 const decide = async (
   lidarr: LidarrClient,
   request: StoredRequest,
@@ -323,7 +307,6 @@ const decide = async (
   signal: AbortSignal,
 ): Promise<RequestChanges> => {
   const album = await lidarr.getAlbum(albumId, signal)
-  await remonitorArtist(lidarr, request, album, signal)
 
   switch (request.state) {
     case 'searching':
@@ -351,8 +334,8 @@ const decide = async (
  * the record leaving the queue without files, or in any other state, fails the attempt through
  * `failedChanges`. Leaving `needs-attention` clears the record id and reason.
  *
- * When the album read shows its artist unmonitored, as Lidarr's refresh after adding an artist can
- * leave it, the artist is monitored again; a failure of that call that is not transient is ignored.
+ * The artist is never monitored again here: NaviSpot monitors it once, when it starts the request, and
+ * leaves it alone afterwards, so a user who unmonitors the artist in Lidarr is not overridden.
  *
  * Every non-terminal result sets `nextCheckAt`, and a recheck clears `lastError`. Lidarr errors that are not transient fail the
  * attempt through `failedChanges`; messages are returned unredacted. This makes no database writes.

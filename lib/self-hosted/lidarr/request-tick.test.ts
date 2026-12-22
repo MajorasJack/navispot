@@ -382,14 +382,14 @@ describe('createRequestTick', () => {
     expect(getHistorySince).toHaveBeenCalledWith(at(-4 * 3_600_000), expect.any(AbortSignal))
   })
 
-  it('monitors an unmonitored artist once for a searching request', async () => {
+  it('leaves an artist unmonitored on later checks of a searching request', async () => {
     const albumId = await addToLibrary(releaseIds[0])
     lidarr.unmonitorArtist(albumId)
     createRequest(releaseIds[0], { state: 'searching', lidarrAlbumId: albumId, lidarrCommandId: 1, lastSearchAt: at(-60_000) })
 
     await runTick()
 
-    expect(lidarr.calls.filter((call) => call === 'setArtistMonitored')).toHaveLength(1)
+    expect(lidarr.calls.filter((call) => call === 'setArtistMonitored')).toHaveLength(0)
   })
 
   const withHookOnLookup = (hook: () => void, failure?: Error): FakeLidarr['client'] => ({
