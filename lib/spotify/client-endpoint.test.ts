@@ -263,6 +263,24 @@ describe('SpotifyClient playlist error handling (regression for issue #9)', () =
     expect(playlists).toEqual([]);
   });
 
+  it('getAllPlaylists keeps the first copy of a playlist Spotify returns on two pages', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({
+        items: [{ id: 'p1', name: 'First' }, { id: 'p2', name: 'Moved' }],
+        next: 'next-url',
+        total: 3,
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        items: [{ id: 'p2', name: 'Moved' }, { id: 'p3', name: 'Third' }],
+        next: null,
+        total: 3,
+      }));
+
+    const playlists = await client.getAllPlaylists();
+
+    expect(playlists.map((playlist) => playlist.id)).toEqual(['p1', 'p2', 'p3']);
+  });
+
   it('SpotifyApiError caps the stored body at MAX_ERROR_BODY_CHARS', async () => {
     // Simulate a misbehaving CDN returning a giant HTML error page.
     // The client retries 5xx up to 3 times, so each attempt needs a fresh
@@ -355,5 +373,37 @@ describe('SpotifyClient playlist error handling (regression for issue #9)', () =
 
     await expect(client.getPlaylistTracks('weird-playlist'))
       .rejects.toMatchObject({ status: 400 });
+  });
+});
+describe('SpotifyClient.getTrack', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>;
+  let client: SpotifyClient;
+
+  beforeEach(() => {
+    fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    client = new SpotifyClient();
+    client.setToken(validToken);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the track from /tracks/{id}', async () => {
+    const track = { id: 'track-123', name: 'Song', artists: [], album: { id: 'album-9', name: 'Album' }, duration_ms: 1000, external_ids: {} };
+    fetchSpy.mockResolvedValue(jsonResponse(track));
+
+    const fetched = await client.getTrack('track-123');
+
+    expect({ fetched, url: fetchSpy.mock.calls[0][0] }).toEqual({ fetched: track, url: 'https://api.spotify.com/v1/tracks/track-123' });
+  });
+
+  it('encodes the track id in the path', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse({}));
+
+    await client.getTrack('a/b');
+
+    expect(fetchSpy.mock.calls[0][0]).toBe('https://api.spotify.com/v1/tracks/a%2Fb');
   });
 });

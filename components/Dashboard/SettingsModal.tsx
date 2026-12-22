@@ -7,6 +7,8 @@ import {
   DashboardLayout,
   DASHBOARD_LAYOUT_OPTIONS,
 } from "@/lib/layout/dashboard-layout"
+import { SelfHostedSettings } from "@/components/SelfHosted/SelfHostedSettings"
+import { useSelfHostedStatus } from "@/components/SelfHosted/useSelfHostedStatus"
 
 interface SettingsModalProps {
   isOpen: boolean
@@ -20,7 +22,7 @@ interface SettingsModalProps {
   onExportPlaylistsAsPublicChange: (isPublic: boolean) => void
 }
 
-type SettingsSection = "data" | "layout" | "export"
+type SettingsSection = "data" | "layout" | "export" | "self-hosted"
 
 interface UnstarProgress {
   processed: number
@@ -45,9 +47,13 @@ export function SettingsModal({
   onExportPlaylistsAsPublicChange,
 }: SettingsModalProps) {
   const { navidrome } = useAuth()
-  const [activeSection, setActiveSection] = useState<SettingsSection>("data")
+  const [selectedSection, setActiveSection] = useState<SettingsSection>("data")
   const [showConfirm, setShowConfirm] = useState(false)
   const [status, setStatus] = useState<ActionStatus>({ kind: "idle" })
+  const selfHosted = useSelfHostedStatus(isOpen)
+  const isSelfHosted = selfHosted.status?.enabled === true
+  const activeSection: SettingsSection =
+    selectedSection === "self-hosted" && !isSelfHosted ? "data" : selectedSection
 
   const isConnected =
     navidrome.isConnected &&
@@ -229,10 +235,34 @@ export function SettingsModal({
               >
                 Export
               </button>
+              {isSelfHosted && (
+                <button
+                  role="tab"
+                  aria-selected={activeSection === "self-hosted"}
+                  aria-controls="settings-panel-self-hosted"
+                  id="settings-tab-self-hosted"
+                  onClick={() => setActiveSection("self-hosted")}
+                  className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all cursor-pointer ${
+                    activeSection === "self-hosted"
+                      ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                      : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  Self-hosted
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex-1 px-6 pt-5 pb-6">
+            {isSelfHosted && activeSection === "self-hosted" && (
+              <SelfHostedSettings
+                status={selfHosted.status}
+                isLoading={selfHosted.isLoading}
+                accessCode={selfHosted.accessCode}
+                saveAccessCode={selfHosted.saveAccessCode}
+              />
+            )}
             {activeSection === "data" && (
               <div
                 role="tabpanel"

@@ -9,6 +9,8 @@ services:
       - NODE_ENV=production
     env_file:
       - .env.local
+    volumes:
+      - navispot-data:/app/data
     restart: unless-stopped
 
   # Optional: Navidrome instance for testing
@@ -25,3 +27,6 @@ services:
   #     - ./data:/data
   #     - ./music:/music:ro
   #   restart: unless-stopped
+
+volumes:
+  navispot-data: {}

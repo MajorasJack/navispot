@@ -127,7 +127,7 @@ jobs:
         # grep exit semantics: 0 = match, 1 = clean, >=2 = error. A read
         # error fails the whole step (fail closed).
         run: |
-          pattern='-----BEGIN [A-Z ]*PRIVATE KEY-----|sk_live_[0-9a-zA-Z]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|GOOG[0-9A-Za-z_-]{28,}|(ENCRYPTION_KEY|SESSION_SECRET|SECRET_KEY|API_KEY|SPOTIFY_CLIENT_SECRET|NAVIDROME_PASSWORD)=[A-Za-z0-9+/=_-]{20,}'
+          pattern='-----BEGIN [A-Z ]*PRIVATE KEY-----|sk_live_[0-9a-zA-Z]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|GOOG[0-9A-Za-z_-]{28,}|(ENCRYPTION_KEY|SESSION_SECRET|SECRET_KEY|API_KEY|SPOTIFY_CLIENT_SECRET|NAVIDROME_PASSWORD|LIDARR_API_KEY|NAVISPOT_ACCESS_CODE)=[A-Za-z0-9+/=_-]{20,}'
           # rc mirrors grep: 0 match / 1 clean / >=2 error
           scan_file() {
             if [ "$2" = ".env.example" ]; then

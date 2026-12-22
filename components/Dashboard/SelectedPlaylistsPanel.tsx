@@ -1,6 +1,14 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
+import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
+import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
+import { useNeedsYou } from "@/components/SelfHosted/useNeedsYou"
+import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
+import { subscribeToAccessCodeSaves } from "@/components/SelfHosted/useSelfHostedStatus"
+import { warmReview } from "@/lib/self-hosted/lidarr-client"
+import { accessCodeLockedMessage, isAuthFailure, SyncRequestError } from "@/lib/self-hosted/sync-client"
 
 export interface SelectedPlaylist {
   id: string
@@ -13,6 +21,7 @@ export interface SelectedPlaylist {
   status: "exported" | "exporting" | "pending"
   progress: number
   isCurrent?: boolean
+  isServerExport?: boolean
 }
 
 interface SelectedPlaylistsPanelProps {
@@ -23,7 +32,44 @@ interface SelectedPlaylistsPanelProps {
   checkedPlaylistIds: Set<string>
   onToggleCheck: (id: string) => void
   onToggleCheckAll: () => void
+  serverSync?: ServerSyncAvailability
 }
+
+const isLidarrAuthorised = (serverSync: ServerSyncAvailability | undefined): boolean =>
+  serverSync?.isAvailable === true &&
+  serverSync.status?.enabled === true &&
+  serverSync.status.checks?.lidarr?.authorised === true
+
+const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: string | null; lidarrUrl: string | null } =>
+  serverSync.status?.enabled === true
+    ? { harmonyUrl: serverSync.status.harmonyUrl ?? null, lidarrUrl: serverSync.status.lidarrUrl ?? null }
+    : { harmonyUrl: null, lidarrUrl: null }
+
+/** Says how long the server's lockout of access codes lasts, when the status reports one. */
+const lockoutMessage = (serverSync: ServerSyncAvailability | undefined): string | null =>
+  serverSync?.status?.enabled === true && serverSync.status.locked
+    ? accessCodeLockedMessage(serverSync.status.retryAfterSeconds ?? null)
+    : null
+
+/** The access code the server last refused for warm-ups, and until when (epoch ms) none are sent with it. */
+interface WarmRefusal {
+  accessCode: string
+  refusedUntil: number
+}
+
+const warmRefusalFor = (accessCode: string, error: unknown): WarmRefusal => ({
+  accessCode,
+  refusedUntil:
+    error instanceof SyncRequestError && error.retryAfterSeconds !== null
+      ? Date.now() + error.retryAfterSeconds * 1000
+      : Number.POSITIVE_INFINITY,
+})
+
+/** How long after warming up a playlist's review the panel waits before warming it up again. */
+const REVIEW_WARM_INTERVAL_MS = 2 * 60 * 1000
+
+/** How long the pointer must stay on a playlist's button before its review is warmed up. */
+const REVIEW_WARM_HOVER_MS = 250
 
 const statusColors = {
   exported: "bg-green-100 text-green-800 border-green-200",
@@ -45,8 +91,73 @@ export function SelectedPlaylistsPanel({
   checkedPlaylistIds,
   onToggleCheck,
   onToggleCheckAll,
+  serverSync,
 }: SelectedPlaylistsPanelProps) {
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set())
+  const [reviewedPlaylist, setReviewedPlaylist] = useState<SelectedPlaylist | null>(null)
+  const canFindMissingSongs = isLidarrAuthorised(serverSync) && !isExporting
+  const syncedNotFoundCounts = useSyncedNotFoundCounts(canFindMissingSongs, serverSync?.accessCode ?? "")
+  const needsYou = useNeedsYou(isLidarrAuthorised(serverSync), serverSync?.accessCode ?? "")
+  const [requestedSongCounts, setRequestedSongCounts] = useState<ReadonlyMap<string, number>>(new Map())
+  const lastWarmedAtRef = useRef<Map<string, number>>(new Map())
+  const warmRefusalRef = useRef<WarmRefusal | null>(null)
+  useEffect(
+    () =>
+      subscribeToAccessCodeSaves((): void => {
+        warmRefusalRef.current = null
+      }),
+    [],
+  )
+  const isWarmRefused = (accessCode: string): boolean =>
+    warmRefusalRef.current !== null &&
+    warmRefusalRef.current.accessCode === accessCode &&
+    Date.now() < warmRefusalRef.current.refusedUntil
+  const warmUpReview = (spotifyPlaylistId: string): void => {
+    if (!canFindMissingSongs || !serverSync || isWarmRefused(serverSync.accessCode)) return
+    const lastWarmedAt = lastWarmedAtRef.current.get(spotifyPlaylistId)
+    if (lastWarmedAt !== undefined && Date.now() - lastWarmedAt < REVIEW_WARM_INTERVAL_MS) return
+    lastWarmedAtRef.current.set(spotifyPlaylistId, Date.now())
+    const { accessCode } = serverSync
+    warmReview(spotifyPlaylistId, accessCode).catch((error: unknown): void => {
+      if (isAuthFailure(error)) warmRefusalRef.current = warmRefusalFor(accessCode, error)
+    })
+  }
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelHoverWarmUp = (): void => {
+    if (hoverTimerRef.current !== null) clearTimeout(hoverTimerRef.current)
+    hoverTimerRef.current = null
+  }
+  const warmUpReviewAfterHover = (spotifyPlaylistId: string): void => {
+    cancelHoverWarmUp()
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null
+      warmUpReview(spotifyPlaylistId)
+    }, REVIEW_WARM_HOVER_MS)
+  }
+  useEffect(() => {
+    if (!canFindMissingSongs) return
+    return (): void => {
+      if (hoverTimerRef.current !== null) clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+  }, [canFindMissingSongs])
+  const closeReview = useCallback((): void => setReviewedPlaylist(null), [])
+  const markReviewedPlaylistRequested = useCallback(
+    (requestedSongCount: number): void =>
+      setRequestedSongCounts((current) =>
+        reviewedPlaylist
+          ? new Map(current).set(reviewedPlaylist.id, (current.get(reviewedPlaylist.id) ?? 0) + requestedSongCount)
+          : current,
+      ),
+    [reviewedPlaylist],
+  )
+  const accessCodeAlert = needsYou.codeRefusal ?? lockoutMessage(serverSync)
+  const missingSongCount = (playlist: SelectedPlaylist): number =>
+    Math.max(
+      0,
+      (playlist.isServerExport ? playlist.unmatched : (syncedNotFoundCounts.get(playlist.id) ?? 0)) -
+        (requestedSongCounts.get(playlist.id) ?? 0),
+    )
 
   const allChecked =
     selectedPlaylists.length > 0 &&
@@ -120,10 +231,18 @@ export function SelectedPlaylistsPanel({
                   />
                 </td>
                 <td
-                  className="px-4 py-3 text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate max-w-[200px]"
+                  className="px-4 py-3 text-sm font-medium text-zinc-900 dark:text-zinc-100 max-w-[200px]"
                   title={playlist.name}
                 >
-                  {playlist.name}
+                  <span className="flex items-center gap-2">
+                    <span className="truncate">{playlist.name}</span>
+                    {needsYou.countFor(playlist.id) > 0 && (
+                      <span className="shrink-0 inline-flex min-w-5 justify-center rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                        {needsYou.countFor(playlist.id)}
+                        <span className="sr-only"> need you</span>
+                      </span>
+                    )}
+                  </span>
                 </td>
                 <td className="px-4 py-3">
                   <span
@@ -131,6 +250,21 @@ export function SelectedPlaylistsPanel({
                   >
                     {statusLabels[playlist.status]}
                   </span>
+                  {canFindMissingSongs && missingSongCount(playlist) > 0 && (
+                    <button
+                      type="button"
+                      onPointerEnter={() => warmUpReviewAfterHover(playlist.id)}
+                      onPointerLeave={cancelHoverWarmUp}
+                      onFocus={() => warmUpReview(playlist.id)}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setReviewedPlaylist(playlist)
+                      }}
+                      className="mt-1 block text-left text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer"
+                    >
+                      {`Find ${countOf(missingSongCount(playlist), "missing song", "missing songs")} in Lidarr`}
+                    </button>
+                  )}
                 </td>
                 <td className="px-4 py-3 text-sm text-zinc-600 dark:text-zinc-400">
                   <div className="w-24">
@@ -167,6 +301,34 @@ export function SelectedPlaylistsPanel({
           </tbody>
         </table>
       </div>
+      {accessCodeAlert !== null && (
+        <p
+          role="alert"
+          className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          {accessCodeAlert}
+        </p>
+      )}
+      {serverSync && (
+        <NeedsYouList
+          waits={needsYou.waits}
+          requests={needsYou.requests}
+          spotifyPlaylistIds={selectedPlaylists.map((playlist) => playlist.id)}
+          accessCode={serverSync.accessCode}
+          {...selfHostedUrls(serverSync)}
+          onChanged={needsYou.refresh}
+        />
+      )}
+      {reviewedPlaylist && serverSync && (
+        <LidarrReviewDialog
+          spotifyPlaylistId={reviewedPlaylist.id}
+          playlistName={reviewedPlaylist.name}
+          accessCode={serverSync.accessCode}
+          {...selfHostedUrls(serverSync)}
+          onClose={closeReview}
+          onRequested={markReviewedPlaylistRequested}
+        />
+      )}
     </div>
   )
 }

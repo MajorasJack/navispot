@@ -73,20 +73,44 @@ export function calculateSimilarity(str1: string, str2: string): number {
   return 1.0 - distance / maxLength;
 }
 
+const TRAILING_QUALIFIER_PATTERN = /\s*[([][^()[\]]*[)\]]\s*$/;
+
+/**
+ * Removes trailing bracketed qualifiers from an artist name, such as the "(NYC)" in "Irate (NYC)", or
+ * "[US]", "(band)" and "(UK)", which Spotify adds to tell same-named artists apart where MusicBrainz, Lidarr
+ * and the tags it writes use the plain name. A name that would be left empty is returned trimmed, unchanged.
+ */
+export const withoutArtistQualifier = (name: string): string => {
+  const trimmed = name.trim();
+  const stripped = trimmed.replace(TRAILING_QUALIFIER_PATTERN, '').trim();
+
+  return stripped === '' || stripped === trimmed ? trimmed : withoutArtistQualifier(stripped);
+};
+
+const normalisedArtistSimilarity = (firstArtist: string, secondArtist: string): number => {
+  const normalizedFirst = normalizeArtistName(firstArtist);
+  const normalizedSecond = normalizeArtistName(secondArtist);
+
+  if (normalizedFirst === normalizedSecond) return 1.0;
+
+  const maxLength = Math.max(normalizedFirst.length, normalizedSecond.length);
+  if (maxLength === 0) return 1.0;
+
+  return 1.0 - levenshteinDistance(normalizedFirst, normalizedSecond) / maxLength;
+};
+
+/**
+ * Scores how alike two artist names are, from 0 to 1, after normalising them. A trailing qualifier such as
+ * "(NYC)" is ignored when that scores higher, so "Irate (NYC)" and "Irate" are the same artist.
+ */
 export function calculateArtistSimilarity(
   spotifyArtist: string,
   navidromeArtist: string
 ): number {
-  const normalizedSpotify = normalizeArtistName(spotifyArtist);
-  const normalizedNavidrome = normalizeArtistName(navidromeArtist);
-
-  if (normalizedSpotify === normalizedNavidrome) return 1.0;
-
-  const maxLength = Math.max(normalizedSpotify.length, normalizedNavidrome.length);
-  if (maxLength === 0) return 1.0;
-
-  const distance = levenshteinDistance(normalizedSpotify, normalizedNavidrome);
-  return 1.0 - distance / maxLength;
+  return Math.max(
+    normalisedArtistSimilarity(spotifyArtist, navidromeArtist),
+    normalisedArtistSimilarity(withoutArtistQualifier(spotifyArtist), withoutArtistQualifier(navidromeArtist)),
+  );
 }
 
 export function calculateBestArtistSimilarity(

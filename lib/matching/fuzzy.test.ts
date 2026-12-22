@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { calculateTrackSimilarity, findBestMatch, normalizeTitle, normalizeArtistName, calculateBestArtistSimilarity, calculateAlbumSimilarity, normalizeString, hasVersionMismatch, extractVersionMarkers } from '@/lib/matching/fuzzy';
+import { calculateTrackSimilarity, findBestMatch, normalizeTitle, normalizeArtistName, calculateBestArtistSimilarity, calculateAlbumSimilarity, normalizeString, hasVersionMismatch, extractVersionMarkers, withoutArtistQualifier, calculateArtistSimilarity } from '@/lib/matching/fuzzy';
 import { SpotifyTrack } from '@/types/spotify';
 import { NavidromeSong } from '@/types/navidrome';
 
@@ -380,3 +380,58 @@ describe('hasVersionMismatch', () => {
     expect(hasVersionMismatch('Live Your Life', 'Live Your Life')).toBe(false);
   });
 });
+
+describe('withoutArtistQualifier', () => {
+  it.each([
+    ['Irate (NYC)', 'Irate'],
+    ['Irate [US]', 'Irate'],
+    ['Irate (band)', 'Irate'],
+    ['Irate (UK)', 'Irate'],
+    ['Irate (NYC) [US]', 'Irate'],
+    ['  Irate (NYC)  ', 'Irate'],
+  ])('removes the trailing qualifier from %s', (name, expected) => {
+    expect(withoutArtistQualifier(name)).toBe(expected);
+  });
+
+  it('keeps a name that is only a bracketed part', () => {
+    expect(withoutArtistQualifier('(hed) p.e.')).toBe('(hed) p.e.');
+  });
+
+  it('keeps a name made only of a bracketed part', () => {
+    expect(withoutArtistQualifier('[ingenue]')).toBe('[ingenue]');
+  });
+
+  it('keeps a bracketed part in the middle of a name', () => {
+    expect(withoutArtistQualifier('Sunn O))) (live)')).toBe('Sunn O)))');
+  });
+
+  it('leaves a name without a qualifier alone', () => {
+    expect(withoutArtistQualifier('Irate')).toBe('Irate');
+  });
+});
+
+describe('artist qualifiers in matching', () => {
+  it('treats an artist with a qualifier as the same artist without it', () => {
+    expect(calculateArtistSimilarity('Irate (NYC)', 'Irate')).toBe(1.0);
+  });
+
+  it('matches a Navidrome song tagged without the qualifier Spotify gives the artist', () => {
+    const spotifyTrack: SpotifyTrack = {
+      id: 'sp-irate',
+      name: 'Burning Bridges',
+      uri: 'spotify:track:sp-irate',
+      artists: [{ id: 'a-irate', name: 'Irate (NYC)' }],
+      album: { id: 'al-irate', name: '1134' },
+      duration_ms: 154000,
+      external_ids: {},
+    };
+    const navidromeSong: NavidromeSong = { id: 'nd-irate', title: 'Burning Bridges', artist: 'Irate', album: '11:34', duration: 154 };
+
+    expect(findBestMatch(spotifyTrack, [navidromeSong]).bestMatch?.song.id).toBe('nd-irate');
+  });
+
+  it('still keeps different artists apart', () => {
+    expect(calculateArtistSimilarity('Irate (NYC)', 'Iron Maiden')).toBeLessThan(0.6);
+  });
+});
+

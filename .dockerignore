@@ -43,3 +43,6 @@ yarn-error.log*
 *.tsbuildinfo
 README.md
 docs
+
+# Self-hosted store (mounted as a volume)
+/data

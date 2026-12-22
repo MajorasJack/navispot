@@ -48,3 +48,6 @@ opencode.json
 
 # agent workspace scratch (task ledgers, review packages)
 .superpowers/
+
+# self-hosted data
+/data

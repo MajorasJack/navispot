@@ -33,6 +33,8 @@ import {
 import { getMatchStatistics } from "@/lib/matching/orchestrator"
 import {
   createPlaylistExporter,
+  describeExportFailure,
+  getCacheablePlaylistId,
   PlaylistExporterOptions,
 } from "@/lib/export/playlist-exporter"
 import { createFavoritesExporter } from "@/lib/export/favorites-exporter"
@@ -48,10 +50,16 @@ import {
   saveExportPlaylistsAsPublic,
 } from "@/lib/settings/export-settings"
 import {
+  applyFailedExportStatistics,
+  type ExportRunStatistics,
+} from "./failed-export-statistics"
+import {
   loadPlaylistExportData,
   savePlaylistExportData,
+  buildTrackExportCache,
   getAllExportData,
   isPlaylistUpToDate,
+  isPlaylistStillUpToDate,
   deletePlaylistExportData,
   clearExpiredCache,
   type PlaylistExportData,
@@ -62,6 +70,12 @@ import { PlaylistTableItem, PlaylistInfo } from "@/types/playlist-table"
 import { TrackMatch } from "@/types/matching"
 import { ImportedPlaylist } from "@/types/public-playlist"
 import { useToast } from "@/components/Toast"
+import {
+  exportPlaylistsThroughServer,
+  markPlaylistsUnsent,
+  resolveServerExportRoute,
+  useServerSync,
+} from "@/components/SelfHosted/useServerSync"
 import { getJSON, setJSONWithQuotaFallback } from "@/lib/storage"
 import { trackKey as getTrackKey } from "@/lib/spotify/track-identity"
 import { getChangedPlaylistIds } from "@/lib/dashboard/refresh-change-detection"
@@ -121,6 +135,7 @@ export function Dashboard() {
     refreshData,
   } = useAuth()
   const toast = useToast()
+  const serverSync = useServerSync()
   const [tableItems, setTableItems] = useState<PlaylistTableItem[]>([])
   const [importedPlaylists, setImportedPlaylists] = useState<ImportedPlaylist[]>(() =>
     getJSON<ImportedPlaylist[]>(IMPORTED_STORAGE_KEY, []),
@@ -178,6 +193,7 @@ export function Dashboard() {
 
   const isExportingRef = useRef(false)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const failedExportStatisticsRef = useRef<Map<string, ExportRunStatistics>>(new Map())
   // Tracks playlist ids whose tracks are currently being fetched. Lives in a
   // ref (not state) so the fetch effect doesn't re-fire on every setState.
   const tracksFetchInFlightRef = useRef<Set<string>>(new Set())
@@ -631,7 +647,9 @@ export function Dashboard() {
       })
     }
 
-    setSelectedPlaylistsStats(selectedPlaylists)
+    setSelectedPlaylistsStats(
+      applyFailedExportStatistics(selectedPlaylists, failedExportStatisticsRef.current),
+    )
 
     // Auto-check all selected playlists by default — only commit a new Set
     // reference when the contents actually change, so Effect B doesn't re-run
@@ -970,6 +988,8 @@ export function Dashboard() {
       }, 1500)
     }
 
+    itemsToExport.forEach((item) => failedExportStatisticsRef.current.delete(item.id))
+
     const abortController = new AbortController()
     abortControllerRef.current = abortController
     const signal = abortController.signal
@@ -1013,8 +1033,35 @@ export function Dashboard() {
         fuzzyThreshold: 0.8,
       }
 
-      for (let i = 0; i < itemsToExport.length; i++) {
-        const item = itemsToExport[i]
+      let hasFailedExport = false
+
+      // Self-hosted mode exports playlists on the server; Liked Songs (always the first item) stay in the browser
+      const isLikedSongsItem = (item: ExportableItem): boolean => "isLikedSongs" in item && !!item.isLikedSongs
+      const serverPlaylists = itemsToExport.filter((item) => !isLikedSongsItem(item))
+      const exportRoute =
+        serverPlaylists.length > 0 ? await resolveServerExportRoute(serverSync, signal) : { kind: "browser" as const }
+      const browserItems = exportRoute.kind === "browser" ? itemsToExport : itemsToExport.filter(isLikedSongsItem)
+      if (exportRoute.kind === "needs-access-code") {
+        hasFailedExport = true
+        toast.showError(exportRoute.message)
+        markPlaylistsUnsent(serverPlaylists.map(({ id }) => id), setSelectedPlaylistsStats)
+      } else if (exportRoute.kind === "server") {
+        hasFailedExport = !(await exportPlaylistsThroughServer({
+          playlists: serverPlaylists,
+          accessCode: exportRoute.accessCode,
+          isPublic: exportPlaylistsAsPublic,
+          signal,
+          spotifyClient,
+          setSelectedPlaylistsStats,
+          setTrackExportCache,
+          toast,
+          refreshNavidromePlaylists: refreshData,
+        }))
+        if (browserItems.length === 0 && !hasFailedExport) toast.showSuccess("Export completed successfully!")
+      }
+
+      for (let i = 0; i < browserItems.length; i++) {
+        const item = browserItems[i]
         // Owned playlists expose snapshot_id; imported public playlists
         // expose sourceRevision (the same Spotify snapshot). Using it for
         // imports keeps the "unchanged → skip" check honest; falling back
@@ -1226,6 +1273,7 @@ export function Dashboard() {
           )
           matches = result.matches
           newTracks = result.newTracks
+          upToDate = isPlaylistStillUpToDate(upToDate, result.staleCachedTrackCount)
         } else {
           matches = (
             await batchMatcher.matchTracks(
@@ -1482,47 +1530,12 @@ export function Dashboard() {
           // Persist full export cache for liked songs (mirrors regular
           // playlist branch but with no navidromePlaylistId since favorites
           // are starred individually rather than collected into a playlist)
-          const tracksData: Record<string, TrackExportStatus> = {}
-          let matchedCount = 0
-          let unmatchedCount = 0
-          let ambiguousCount = 0
-
-          matches.forEach((match) => {
-            const track = match.spotifyTrack
-            const tk = getTrackKey(track)
-            const isFromCache =
-              cachedData?.tracks[tk] &&
-              !newTracks.some((t) => getTrackKey(t) === tk)
-
-            if (isFromCache && cachedData) {
-              tracksData[tk] = cachedData.tracks[tk]
-              const cachedStatus = cachedData.tracks[tk]
-              if (cachedStatus.status === "matched") {
-                matchedCount++
-              } else if (cachedStatus.status === "ambiguous") {
-                ambiguousCount++
-              } else {
-                unmatchedCount++
-              }
-            } else {
-              tracksData[tk] = {
-                spotifyTrackId: track.id || tk,
-                navidromeSongId: match.navidromeSong?.id,
-                status: match.status,
-                matchStrategy: match.matchStrategy,
-                matchScore: match.matchScore,
-                matchedAt: new Date().toISOString(),
-              }
-
-              if (match.status === "matched") {
-                matchedCount++
-              } else if (match.status === "ambiguous") {
-                ambiguousCount++
-              } else {
-                unmatchedCount++
-              }
-            }
-          })
+          const exportCache = buildTrackExportCache(
+            matches,
+            cachedData?.tracks,
+            newTracks,
+            new Date().toISOString(),
+          )
 
           const updatedCache: PlaylistExportData = {
             spotifyPlaylistId: item.id,
@@ -1530,21 +1543,16 @@ export function Dashboard() {
             playlistName: item.name,
             exportedAt: new Date().toISOString(),
             trackCount: tracks.length,
-            tracks: tracksData,
-            statistics: {
-              total: tracks.length,
-              matched: matchedCount,
-              unmatched: unmatchedCount,
-              ambiguous: ambiguousCount,
-            },
+            tracks: exportCache.tracks,
+            statistics: { ...exportCache.statistics, total: tracks.length },
           }
           savePlaylistExportData(item.id, updatedCache)
           setTrackExportCache((prev) =>
             new Map(prev).set(item.id, updatedCache),
           )
 
-          if (i === itemsToExport.length - 1) {
-            toast.showSuccess("Export completed successfully!")
+          if (i === browserItems.length - 1) {
+            if (!hasFailedExport) toast.showSuccess("Export completed successfully!")
             isExportingRef.current = false
             setIsExporting(false)
           }
@@ -1615,65 +1623,39 @@ export function Dashboard() {
             },
           }
 
-          // Update cache with final export data
-          if (result.playlistId) {
-            const tracksData: Record<string, TrackExportStatus> = {}
-
-            let matchedCount = 0
-            let unmatchedCount = 0
-            let ambiguousCount = 0
-
-            matches.forEach((match) => {
-              const track = match.spotifyTrack
-              const tk = getTrackKey(track)
-              const isFromCache =
-                cachedData?.tracks[tk] &&
-                !newTracks.some((t) => getTrackKey(t) === tk)
-
-              if (isFromCache && cachedData) {
-                tracksData[tk] = cachedData.tracks[tk]
-                const cachedStatus = cachedData.tracks[tk]
-                if (cachedStatus.status === "matched") {
-                  matchedCount++
-                } else if (cachedStatus.status === "ambiguous") {
-                  ambiguousCount++
-                } else {
-                  unmatchedCount++
-                }
-              } else {
-                tracksData[tk] = {
-                  spotifyTrackId: track.id || tk,
-                  navidromeSongId: match.navidromeSong?.id,
-                  status: match.status,
-                  matchStrategy: match.matchStrategy,
-                  matchScore: match.matchScore,
-                  matchedAt: new Date().toISOString(),
-                }
-
-                if (match.status === "matched") {
-                  matchedCount++
-                } else if (match.status === "ambiguous") {
-                  ambiguousCount++
-                } else {
-                  unmatchedCount++
-                }
-              }
+          // A failed export keeps the previous cache so the next export retries it
+          const cacheablePlaylistId = getCacheablePlaylistId(result)
+          if (!result.success) {
+            hasFailedExport = true
+            failedExportStatisticsRef.current.set(item.id, {
+              matched: statistics.matched,
+              unmatched: statistics.unmatched,
+              exported: result.statistics.exported,
+              failed: result.statistics.failed,
             })
+            toast.showError(describeExportFailure(result))
+          }
+
+          if (cacheablePlaylistId) {
+            const exportCache = buildTrackExportCache(
+              matches,
+              cachedData?.tracks,
+              newTracks,
+              new Date().toISOString(),
+            )
+            // Without a snapshot the playlist is never treated as up to date,
+            // so the next export retries the tracks whose matching failed
+            const cachedSnapshotId = exportCache.hasFailedMatches ? "" : itemSnapshotId
 
             const updatedCache: PlaylistExportData = {
               spotifyPlaylistId: item.id,
-              spotifySnapshotId: itemSnapshotId,
+              spotifySnapshotId: cachedSnapshotId,
               playlistName: item.name,
-              navidromePlaylistId: result.playlistId,
+              navidromePlaylistId: cacheablePlaylistId,
               exportedAt: new Date().toISOString(),
               trackCount: tracks.length,
-              tracks: tracksData,
-              statistics: {
-                total: tracks.length,
-                matched: matchedCount,
-                unmatched: unmatchedCount,
-                ambiguous: ambiguousCount,
-              },
+              tracks: exportCache.tracks,
+              statistics: { ...exportCache.statistics, total: tracks.length },
             }
             savePlaylistExportData(item.id, updatedCache)
             setTrackExportCache((prev) =>
@@ -1682,10 +1664,10 @@ export function Dashboard() {
 
             // Persist the link to the Navidrome playlist comment for cross-browser identity
             try {
-              await navidromeClient.updatePlaylistComment(result.playlistId, {
+              await navidromeClient.updatePlaylistComment(cacheablePlaylistId, {
                 spotifyPlaylistId: item.id,
-                navidromePlaylistId: result.playlistId,
-                spotifySnapshotId: itemSnapshotId,
+                navidromePlaylistId: cacheablePlaylistId,
+                spotifySnapshotId: cachedSnapshotId,
                 exportedAt: updatedCache.exportedAt,
                 trackCount: tracks.length,
               }, signal)
@@ -1709,8 +1691,8 @@ export function Dashboard() {
           ),
         )
 
-        if (i === itemsToExport.length - 1) {
-          toast.showSuccess("Export completed successfully!")
+        if (i === browserItems.length - 1) {
+          if (!hasFailedExport) toast.showSuccess("Export completed successfully!")
           isExportingRef.current = false
           setIsExporting(false)
         }
@@ -1967,6 +1949,7 @@ export function Dashboard() {
       checkedPlaylistIds={checkedPlaylistIds}
       onToggleCheck={handleTogglePlaylistCheck}
       onToggleCheckAll={handleToggleCheckAllPlaylists}
+      serverSync={serverSync}
     />
   )
 

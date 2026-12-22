@@ -97,7 +97,7 @@ Unmatched tracks can be exported as JSON for later addition to Navidrome.
 
 ### Prerequisites
 
-- Node.js 18.17+
+- Node.js 20.9+ (the minimum for Next.js 16); self-hosted mode needs Node.js 24, which Docker and CI use
 - Spotify Developer account
 - Spotify account — **Premium is only required if you want to export your own personal/private playlists.** Public playlist imports work with a free Spotify account (or no Spotify account at all — only your app's dev-mode keys are used).
 - Running Navidrome instance
@@ -146,6 +146,68 @@ NEXT_PUBLIC_APP_URL=https://your-domain.com #localhost: http://127.0.0.1:3000
 ```
 
 Update Spotify Dashboard with your production redirect URI.
+
+### Self-hosted mode
+
+Self-hosted mode lets the NaviSpot server talk to your Navidrome, and optionally your Lidarr, on its own, so syncing can run on the server rather than only while a browser tab is open, and missing songs can be requested from Lidarr. Hosted mode and the browser login are unchanged: leave these variables unset and nothing differs.
+
+```env
+NAVIDROME_URL=http://navidrome:4533
+NAVIDROME_USERNAME=your-admin-user
+NAVIDROME_PASSWORD=your-password
+NAVISPOT_ACCESS_CODE=your-access-code   # at least 12 characters
+# NAVISPOT_DATA_DIR=./data   # optional, defaults to ./data
+# LIDARR_URL=http://lidarr:8686   # optional, needs both Lidarr variables
+# LIDARR_API_KEY=
+# LIDARR_ROOT_FOLDER=/music   # optional, see below
+# LIDARR_QUALITY_PROFILE=Lossless   # optional
+# LIDARR_METADATA_PROFILE=Standard   # optional
+# HARMONY_URL=https://harmony.pulsewidth.org.uk   # optional, https only
+# NAVISPOT_TRUSTED_PROXY=true   # set when NaviSpot sits behind a reverse proxy
+```
+
+- When NaviSpot adds an artist to Lidarr, it uses the first root folder, quality profile and metadata profile that Lidarr lists. Set `LIDARR_ROOT_FOLDER` (a path Lidarr already has as a root folder), `LIDARR_QUALITY_PROFILE` and `LIDARR_METADATA_PROFILE` (matched by exact name) to choose different ones. If a name does not exist in Lidarr, the request fails with a clear message rather than falling back. When asking for a single, NaviSpot switches to a metadata profile that allows singles if yours does not.
+- `HARMONY_URL` is the Harmony instance (a MusicBrainz release seeder) that NaviSpot links to for songs MusicBrainz lacks. It defaults to the public instance at `https://harmony.pulsewidth.org.uk` and must be an `https` URL. Settings shows whether it can be reached.
+- Self-hosted mode needs Node.js 24 (its store uses the built-in `node:sqlite`). The Docker image and CI already use Node.js 24; hosted mode runs on any supported Node.js version.
+- The mode is on only when all four of `NAVIDROME_URL`, `NAVIDROME_USERNAME`, `NAVIDROME_PASSWORD` and `NAVISPOT_ACCESS_CODE` are set.
+- The Navidrome account must be an admin, so NaviSpot can start library scans.
+- In Docker the store (`navispot.db`) lives in the `navispot-data` volume, mounted at `/app/data`; keep the volume to retain state across restarts. Under `next dev` or `next start` it lives in `./data`.
+- `NAVISPOT_DATA_DIR` changes the location; in Docker it must stay inside the mounted `/app/data`.
+- Enter the access code in **Settings → Self-hosted** to see the connection checks.
+- Behind a reverse proxy (Traefik, nginx, Caddy, Cloudflare Tunnel), set `NAVISPOT_TRUSTED_PROXY=true` so wrong access codes are counted per visitor. Without it, wrong codes from everyone count together, and 10 wrong codes in 15 minutes pause access-code checks for everyone for 15 minutes, the right code included; the browser then stops asking and says how long is left. Only set it when a proxy really sits in front of NaviSpot, because it trusts the visitor address the proxy passes on.
+- When the variables are only partly set or invalid, the mode stays off, the server logs a warning naming the variable at fault, and the same message is returned by `/api/self-hosted/status`.
+
+#### Exporting playlists on the server
+
+Once you have entered the access code, exporting a playlist hands it to the NaviSpot server instead of running it in your browser. Once every playlist shows as sent, you can close the tab and the server finishes the matching. Until the server has accepted your access code, playlists are not exported at all: NaviSpot asks you to enter it in **Settings → Self-hosted** first.
+
+- The server keeps a copy of each exported Spotify playlist. About every 30 seconds it matches any songs it has not checked yet against Navidrome, then writes the Navidrome playlist with the matched songs in Spotify order.
+- It recognises its own playlists by a note in the Navidrome playlist's comment, so exporting the same playlist again updates that playlist rather than creating a second one.
+- Songs that are not in Navidrome yet are left out for now. After every Navidrome library scan, the server checks those songs again and adds any that have arrived, keeping the Spotify order. Songs that have gone from Navidrome are taken out at the same time.
+- Without Lidarr, a missing song only appears once you add it to your library some other way and Navidrome scans it. With Lidarr set up, you can ask for it to be downloaded, as described below.
+- Liked Songs are still exported from the browser, as in hosted mode.
+
+#### Requesting missing songs from Lidarr
+
+When `LIDARR_URL` and `LIDARR_API_KEY` are set, NaviSpot can ask Lidarr to download the songs a playlist is missing. Nothing is sent to Lidarr until you have reviewed and confirmed it.
+
+- Once the server has checked a playlist against Navidrome, the playlist shows a **Find N missing songs in Lidarr** button. Clicking it looks up each missing song in Lidarr, by its ISRC where Spotify has one and otherwise by title and artist, and shows the release (album, EP or single) it belongs to. When neither finds the song, which happens for small or very new artists Lidarr's search does not know, NaviSpot also searches MusicBrainz by artist and title. Songs that none of these find show as not found in the review. Pointing at or tabbing to the button already starts reading Lidarr's artists and looking the songs up in MusicBrainz, so the review opens sooner; this happens at most once every 2 minutes per playlist, and only for the playlist you reach.
+- MusicBrainz, which Lidarr's own metadata server also relies on, is often busy. NaviSpot keeps retrying a busy lookup for about 10 seconds while you review missing songs (30 seconds in the background), and caches answers for a day. Songs that still could not be looked up are tried once more automatically 3 seconds after the review has looked everything up. Any still busy after that are listed apart from the songs not found, with a **Try again** button that looks up just those songs again.
+- When NaviSpot finds nothing, or the wrong release, use **Find it myself** (on a not-found song or album) or **Wrong release? Choose another** (on a release). It has an **Artist** and a **Release** box, filled in with the song's artist (without a qualifier such as "(NYC)", as MusicBrainz and Lidarr call the band "Irate") and album, which you can edit. It searches Lidarr and MusicBrainz and lists the releases by that artist with that title first (ignoring case and punctuation, so "1134" finds "11:34", and including longer editions such as "Serotonin (Deluxe)"), then the artist's other releases on MusicBrainz, newest first, each with the artist's MusicBrainz note (for example "US hardcore band, NYC"). Leave Release empty to list only the artist's releases. **Pick** puts the songs on that release, after the same checks as any other release; a release only MusicBrainz knows may need a while before Lidarr has it. When the release is not on MusicBrainz yet, the search says so and offers **Add to MusicBrainz**. When MusicBrainz is busy, only Lidarr's results are shown.
+- In the review you choose which releases to request, and for each one whether to ask for the full release or only the single. Then press **Request N releases**. A release several songs share is requested once.
+- For each release you confirm, NaviSpot adds the artist to Lidarr if it is not there yet, with "monitor new albums" turned off so Lidarr does not start downloading the artist's whole catalogue. It then monitors that one album, asks Lidarr to search for it, and checks that the search really ran. It does not delete or unmonitor anything in Lidarr. NaviSpot also monitors the artist of every album it requests, once, when it asks Lidarr for the album, including an artist already in Lidarr that you had unmonitored. After that it leaves the artist alone, so you can unmonitor it again. If that artist has "monitor new albums" turned on in Lidarr, Lidarr will grab the artist's new releases as well.
+- Lidarr cannot import into two artists with the same name ("Expected one artist, but found 2"). So NaviSpot will not add an artist when Lidarr already has a different artist of that name: the review shows such a release as not requestable with the reason, and a request for it gives up at once with the same message.
+- The server then follows each request through Lidarr: searching, downloading, importing and finally in your library. At most three requests search or download at once; the rest wait their turn.
+- If Lidarr cannot get a release, NaviSpot tries again after 1 hour, then 6 hours, then 1 day, then 3 days. If the last try also fails, it gives up and marks the songs as unavailable. There is no button to try again yet; `POST /api/sync/requests/{id}/retry` (with the access code in the `X-NaviSpot-Access-Code` header) starts a failed or given-up request over.
+- Lidarr can reject every release it finds with "Album duration is 0" when MusicBrainz has no track lengths for the release. The request then fails and is retried as above. Adding the track lengths in MusicBrainz (the request then shows in Needs you with an **Add to MusicBrainz** button), or grabbing the release by hand in Lidarr, fixes it.
+- Songs MusicBrainz lacks are grouped by album (same album name and first artist), and each album shows one **Add to MusicBrainz** button. It opens Harmony in a new tab, prefilled from the Spotify album (see `HARMONY_URL` above), so you can submit the release to MusicBrainz. Each of the album's songs then waits: NaviSpot checks again after 1 hour, 6 hours, then daily for 30 days, and requests it once Lidarr's metadata has the release. Lidarr's metadata server can lag behind MusicBrainz, so this can take a while. **Undo** stops one song's waiting. A song that Navidrome gets in the meantime stops waiting by itself.
+- A download Lidarr will not import moves to **Needs you**, with Lidarr's reason and these buttons. NaviSpot only acts on downloads of releases it requested.
+  - **Try a different download** blocklists that release in Lidarr and searches again. The files stay in the download client; NaviSpot never asks Lidarr to remove them.
+  - **Import by hand in Lidarr** links to Lidarr's queue. NaviSpot notices the import on its next check.
+  - **Add to MusicBrainz** appears only for "Album duration is 0".
+  - **Stop** gives up on the request.
+- A release that is already downloaded but not imported shows as "Downloaded, waiting for import in Lidarr" and cannot be requested again. Playlist rows show a count badge for the songs that are waiting or need you.
+- Downloaded songs arrive in the playlist after Navidrome's next library scan, in their Spotify position, in the same way as any other song that turns up in your library.
 
 ### Live Site + Local Navidrome (Cloudflare Tunnel)
 
