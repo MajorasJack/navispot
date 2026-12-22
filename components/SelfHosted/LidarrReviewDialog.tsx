@@ -225,12 +225,15 @@ const NotFoundList = ({ albums, renderAction, renderBelow }: NotFoundListProps):
 interface OpenSearch {
   key: string
   positions: number[]
-  initialTerm: string
+  initialArtist: string
+  initialRelease: string
   label: string
 }
 
-const searchTermFor = (artist: string, album: string, title: string): string =>
-  `${withoutArtistQualifier(artist)} ${album.trim() === "" ? title : album}`.trim()
+const searchFieldsFor = (artist: string, album: string, title: string): Pick<OpenSearch, "initialArtist" | "initialRelease"> => ({
+  initialArtist: withoutArtistQualifier(artist),
+  initialRelease: (album.trim() === "" ? title : album).trim(),
+})
 
 /**
  * Lets the user review the Lidarr releases a synced playlist's missing songs would be requested as, and
@@ -244,8 +247,9 @@ const searchTermFor = (artist: string, album: string, title: string): string =>
  * started stays in its album with the reason.
  *
  * Every not-found album also gets Find it myself, and every release row Wrong release? Choose another; both open
- * a search of Lidarr under the row, filled in with the artist (without a qualifier such as "(NYC)") and the album
- * name. Picking a result puts the row's songs on that release, which the server checks like any it finds, so it
+ * a search of Lidarr and MusicBrainz under the row, with an Artist box filled in with the artist (without a
+ * qualifier such as "(NYC)") and a Release box with the album name. When a not-found album's search finds no
+ * match, it offers the album's Add to MusicBrainz too, when the album's own button would be offered and enabled. Picking a result puts the row's songs on that release, which the server checks like any it finds, so it
  * shows as an ordinary release row and takes focus (its checkbox, or the row when it cannot be ticked); a pick that
  * finishes after another search was opened leaves that search open. Requesting waits until every pick has
  * finished. Cancel closes the search and gives focus back to the link that opened it. Once the server has refused
@@ -312,15 +316,21 @@ export function LidarrReviewDialog({
     return null
   }
 
-  const renderSearch = (key: string): ReactNode =>
+  const renderSearch = (key: string, album: NotFoundAlbum | null = null): ReactNode =>
     openSearch?.key === key && (
       <ReleaseSearch
-        initialTerm={openSearch.initialTerm}
+        initialArtist={openSearch.initialArtist}
+        initialRelease={openSearch.initialRelease}
         label={openSearch.label}
         accessCode={accessCode}
         isDisabled={isBusy}
         onPick={(release) => pickFromSearch(openSearch, release)}
         onCancel={cancelSearch}
+        addToMusicBrainz={
+          album !== null && harmonyUrl && !album.hasNoSpotifyAlbum
+            ? { onAdd: () => handleAddToMusicBrainz(album), isDisabled: isBusy || album.isUpdatingWait }
+            : null
+        }
       />
     )
   const closeIfAllowed = (): void => {
@@ -365,7 +375,7 @@ export function LidarrReviewDialog({
           startSearch(event, {
             key: albumSearchKey(album),
             positions: album.songs.map((song) => song.position),
-            initialTerm: searchTermFor(album.artist, album.album, album.songs[0].title),
+            ...searchFieldsFor(album.artist, album.album, album.songs[0].title),
             label: `Find the release for ${album.songs.length === 1 ? album.songs[0].title : album.album}`,
           })
         }
@@ -494,7 +504,7 @@ export function LidarrReviewDialog({
                     startSearch(event, {
                       key: `release:${row.foreignAlbumId}`,
                       positions: row.songs.map((song) => song.position),
-                      initialTerm: searchTermFor(row.songs[0]?.artists[0] ?? row.artistName, row.songs[0]?.album ?? row.albumTitle, row.songs[0]?.title ?? ""),
+                      ...searchFieldsFor(row.songs[0]?.artists[0] ?? row.artistName, row.songs[0]?.album ?? row.albumTitle, row.songs[0]?.title ?? ""),
                       label: `Find another release for ${row.albumTitle}`,
                     })
                   }
@@ -529,7 +539,7 @@ export function LidarrReviewDialog({
               <NotFoundList
                 albums={review.notFoundAlbums}
                 renderAction={renderNotFoundActions}
-                renderBelow={(album) => renderSearch(albumSearchKey(album))}
+                renderBelow={(album) => renderSearch(albumSearchKey(album), album)}
               />
             </section>
           )}

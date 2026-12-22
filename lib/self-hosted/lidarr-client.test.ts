@@ -137,7 +137,7 @@ describe('lidarr-client', () => {
     });
   });
 
-  it('searches Lidarr for releases by a term with the access code', async () => {
+  it('searches for releases by artist and release with the access code', async () => {
     const release: LidarrReleaseSummary = {
       foreignAlbumId: 'album-a',
       albumTitle: '11:34',
@@ -147,17 +147,18 @@ describe('lidarr-client', () => {
       year: 2019,
       inLidarr: false,
     };
-    fetchMock.mockResolvedValueOnce(jsonResponse({ releases: [release] }));
+    const found = { matches: [release], otherReleases: [], musicBrainzUnavailable: false };
+    fetchMock.mockResolvedValueOnce(jsonResponse(found));
 
-    const releases = await lookupReleases('Irate 1134', 'secret-code', signal);
+    const lookup = await lookupReleases({ artist: 'Irate', release: '1134' }, 'secret-code', signal);
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect({ releases, url, method: init.method, code: init.headers[ACCESS_CODE_HEADER], body: JSON.parse(init.body), signal: init.signal }).toEqual({
-      releases: [release],
+    expect({ lookup, url, method: init.method, code: init.headers[ACCESS_CODE_HEADER], body: JSON.parse(init.body), signal: init.signal }).toEqual({
+      lookup: found,
       url: '/api/sync/lookup',
       method: 'POST',
       code: 'secret-code',
-      body: { term: 'Irate 1134' },
+      body: { artist: 'Irate', release: '1134' },
       signal,
     });
   });
@@ -165,7 +166,7 @@ describe('lidarr-client', () => {
   it('rejects a refused search with the server\'s message', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Lidarr search failed: Lidarr could not be reached' }, 502));
 
-    await expect(lookupReleases('Irate 1134', 'secret-code', signal)).rejects.toThrow('Lidarr search failed: Lidarr could not be reached');
+    await expect(lookupReleases({ artist: 'Irate', release: '1134' }, 'secret-code', signal)).rejects.toThrow('Lidarr search failed: Lidarr could not be reached');
   });
 
   it('asks the server to warm up a playlist\'s review with the access code', async () => {

@@ -1,10 +1,10 @@
 import { toSyncRequestError } from '@/lib/self-hosted/sync-client';
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
 import type {
-  LidarrReleaseSummary,
   ListedWait,
   NeedsYouSummary,
   PlaylistTrackSummary,
+  ReleaseLookup,
   ReleaseMode,
   ReleaseRequestSummary,
   RequestItem,
@@ -90,14 +90,21 @@ export const resolveMissing = async (
 ): Promise<ResolvedTrack[]> =>
   (await requestLidarrApi<{ results: ResolvedTrack[] }>('/api/sync/resolve', postJson(body, signal), accessCode)).results;
 
+/** What to search for: an artist, and a release title, which may be '' to list only the artist's releases. */
+export interface LookupReleasesBody {
+  artist: string;
+  release: string;
+}
+
 /**
- * Searches Lidarr for releases by a free-text term, such as an artist and album name, for the user to pick one.
+ * Searches Lidarr and MusicBrainz for releases by an artist with a release title, for the user to pick one.
  *
- * Resolves with at most 20 releases. Rejects with an error holding the server's message on a non-2xx answer,
- * such as 400 for a blank term or 502 when Lidarr fails.
+ * Resolves with the matches, the artist's other releases and whether MusicBrainz could not be searched. Rejects
+ * with an error holding the server's message on a non-2xx answer, such as 400 for a blank artist or 502 when
+ * Lidarr fails.
  */
-export const lookupReleases = async (term: string, accessCode: string, signal: AbortSignal): Promise<LidarrReleaseSummary[]> =>
-  (await requestLidarrApi<{ releases: LidarrReleaseSummary[] }>('/api/sync/lookup', postJson({ term }, signal), accessCode)).releases;
+export const lookupReleases = async (body: LookupReleasesBody, accessCode: string, signal: AbortSignal): Promise<ReleaseLookup> =>
+  requestLidarrApi<ReleaseLookup>('/api/sync/lookup', postJson(body, signal), accessCode);
 
 /**
  * Asks the server to warm up the review of a synced playlist's missing songs: it starts reading Lidarr's
