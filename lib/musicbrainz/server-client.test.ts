@@ -319,6 +319,36 @@ describe('musicbrainz server client', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
+    it('searches a cached ISRC again when asked for a fresh answer', async () => {
+      fetchMock.mockImplementation(async () => searchResponse([]))
+      await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+
+      const lookup = client.lookupReleaseGroupsByIsrcs([firstIsrc], undefined, { fresh: true })
+      await vi.advanceTimersByTimeAsync(1000)
+      await lookup
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('caches the fresh answer for later lookups', async () => {
+      fetchMock
+        .mockResolvedValueOnce(searchResponse([]))
+        .mockResolvedValueOnce(
+          searchResponse([recording([firstIsrc], [release({ id: 'group-fresh', title: 'Fresh', 'primary-type': 'Album' })])]),
+        )
+      await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      const fresh = client.lookupReleaseGroupsByIsrcs([firstIsrc], undefined, { fresh: true })
+      await vi.advanceTimersByTimeAsync(1000)
+      await fresh
+
+      const groups = await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+
+      expect({ calls: fetchMock.mock.calls.length, ids: groups.get(firstIsrc)?.map(({ id }) => id) }).toEqual({
+        calls: 2,
+        ids: ['group-fresh'],
+      })
+    })
+
     it('does not cache a failed lookup', async () => {
       fetchMock.mockResolvedValueOnce(new Response('', { status: 400 })).mockResolvedValueOnce(searchResponse([]))
       await client.lookupReleaseGroupsByIsrcs([firstIsrc]).catch((): void => undefined)
@@ -1157,6 +1187,39 @@ describe('musicbrainz server client', () => {
         await client.searchReleaseGroupsByRecording(artist, title)
 
         expect(fetchMock).toHaveBeenCalledTimes(1)
+      })
+
+      it('searches again when asked for a fresh answer', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        fetchMock.mockImplementation(async () => jsonResponse({ recordings: [] }))
+        await client.searchReleaseGroupsByRecording(artist, title)
+
+        const search = client.searchReleaseGroupsByRecording(artist, title, undefined, { fresh: true })
+        await vi.advanceTimersByTimeAsync(1000)
+        await search
+
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      })
+
+      it('caches a fresh search for later searches', async () => {
+        const artist = randomName('Artist')
+        const title = randomName('Song')
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse({ recordings: [] }))
+          .mockResolvedValueOnce(
+            jsonResponse({
+              recordings: [recording(title, artistCredit(artist), [release({ id: 'group-fresh', title, 'primary-type': 'Single' })])],
+            }),
+          )
+        await client.searchReleaseGroupsByRecording(artist, title)
+        const fresh = client.searchReleaseGroupsByRecording(artist, title, undefined, { fresh: true })
+        await vi.advanceTimersByTimeAsync(1000)
+        await fresh
+
+        const groups = await client.searchReleaseGroupsByRecording(artist, title)
+
+        expect({ calls: fetchMock.mock.calls.length, ids: groups.map(({ id }) => id) }).toEqual({ calls: 2, ids: ['group-fresh'] })
       })
 
       it('searches again once the cached result is a day old', async () => {

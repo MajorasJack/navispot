@@ -51,7 +51,8 @@ const groupByPlaylist = (tracks: WaitTrack[]): Map<string, WaitTrack[]> =>
  *
  * - a wait whose song is no longer `not-found` or `unavailable` in any playlist, or that has lasted
  *   its 30 days, is removed without resolving;
- * - otherwise the first waiting track is resolved in the wait's mode. A release found, not blocked
+ * - otherwise the first waiting track is resolved in the wait's mode, asking MusicBrainz afresh rather than
+ *   reusing a cached "not found". A release found, not blocked
  *   by an artist name clash and not downloaded and waiting for import in Lidarr, is requested for the song in every playlist it waits in and
  *   the wait is removed; when no song could be linked a check is recorded instead;
  * - a busy or unreachable service defers the wait by 15 minutes without counting a check;
@@ -98,7 +99,7 @@ export const createWaitTick =
         return
       }
 
-      const [resolved] = await resolveTracks({ lidarr }, [tracks[0]], wait.mode, signal)
+      const [resolved] = await resolveTracks({ lidarr, fresh: true }, [tracks[0]], wait.mode, signal)
       if (resolved === undefined) return recordCheck(wait, null)
 
       const { release, error, errorKind } = resolved

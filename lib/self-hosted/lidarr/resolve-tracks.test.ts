@@ -237,6 +237,33 @@ describe('resolveTracks', () => {
     expect(result).toMatchObject({ foundBy: 'text', error: null, release: { foreignAlbumId: album.foreignAlbumId } })
   })
 
+  it('asks MusicBrainz for fresh ISRC answers when told to', async () => {
+    const isrc = randomIsrc()
+    const track = buildTrack(Math.floor(Math.random() * 100), { isrc })
+    const lookupIsrcs = vi.fn().mockResolvedValue(new Map([[isrc, []]]))
+
+    await resolveTracks(
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs, searchRecordings: noRecordings, fresh: true },
+      [track],
+      'full-release',
+    )
+
+    expect(lookupIsrcs).toHaveBeenCalledWith([isrc], undefined, { retryBudgetMs: 30_000, fresh: true })
+  })
+
+  it('asks MusicBrainz for a fresh recording search when told to', async () => {
+    const track = buildTrack(Math.floor(Math.random() * 100))
+    const searchRecordings = vi.fn().mockResolvedValue([])
+
+    await resolveTracks(
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([]) }, lookupIsrcs: vi.fn(), searchRecordings, fresh: true },
+      [track],
+      'full-release',
+    )
+
+    expect(searchRecordings).toHaveBeenCalledWith(track.artists[0], track.title, undefined, { retryBudgetMs: 30_000, fresh: true })
+  })
+
   it('searches MusicBrainz recordings by default', async () => {
     const track = buildTrack(Math.floor(Math.random() * 100))
     const album = albumFor(track, { albumType: 'EP' })

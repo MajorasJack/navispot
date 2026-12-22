@@ -20,6 +20,8 @@ export interface ResolveTracksDependencies {
   searchRecordings?: RecordingSearch
   /** How long each MusicBrainz call keeps retrying a busy MusicBrainz; thirty seconds by default. */
   retryBudgetMs?: number
+  /** Asks MusicBrainz again instead of reusing cached answers, as a recheck of a waiting song needs. */
+  fresh?: boolean
 }
 
 interface RememberingLookup extends LidarrAlbumLookup {
@@ -200,7 +202,7 @@ const toResolvedTrack = (
  * import, is `waitingForImport`; Lidarr's queue is read once for this. Results keep the order of `tracks`.
  * Every Lidarr and MusicBrainz call gets `signal`, and an abort rejects instead of failing songs. Every MusicBrainz
  * call retries a busy MusicBrainz for `retryBudgetMs` (thirty seconds by default) before the song is reported
- * busy, with `errorKind` `temporary`.
+ * busy, with `errorKind` `temporary`. With `fresh`, MusicBrainz is asked again rather than answered from its cache.
  */
 export const resolveTracks = async (
   {
@@ -208,6 +210,7 @@ export const resolveTracks = async (
     lookupIsrcs = lookupReleaseGroupsByIsrcs,
     searchRecordings = searchReleaseGroupsByRecording,
     retryBudgetMs = MUSICBRAINZ_RETRY_BUDGET_MS,
+    fresh = false,
   }: ResolveTracksDependencies,
   tracks: StoredTrack[],
   mode: ReleaseMode,
@@ -215,7 +218,7 @@ export const resolveTracks = async (
 ): Promise<ResolvedTrack[]> => {
   const songs = tracks.map((track) => toSong(track, mode))
   const lookup = rememberingLookup(lidarr)
-  const musicBrainzOptions = { retryBudgetMs }
+  const musicBrainzOptions = { retryBudgetMs, ...(fresh ? { fresh } : {}) }
   const dependencies = {
     lidarr: lookup,
     lookupIsrc: prefetchIsrcLookup(songs, (isrcs, lookupSignal) => lookupIsrcs(isrcs, lookupSignal, musicBrainzOptions), signal),

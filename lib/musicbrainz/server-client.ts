@@ -41,9 +41,13 @@ type MbRecording = NonNullable<MbRecordingSearchResponse['recordings']>[number]
 /** How long a MusicBrainz request keeps retrying a busy or unreachable MusicBrainz unless told otherwise. */
 export const MUSICBRAINZ_RETRY_BUDGET_MS = 30_000
 
-/** Options for a MusicBrainz request: `retryBudgetMs` is how long to keep retrying, thirty seconds by default. */
+/**
+ * Options for a MusicBrainz request: `retryBudgetMs` is how long to keep retrying, thirty seconds by default.
+ * `fresh` asks MusicBrainz instead of answering from the cache; the fresh answer is still cached.
+ */
 export interface MusicBrainzRequestOptions {
   retryBudgetMs?: number
+  fresh?: boolean
 }
 
 export const MUSICBRAINZ_USER_AGENT = 'NaviSpot/0.1.0 ( https://github.com/betsha1830/navispot )'
@@ -397,6 +401,7 @@ const awaitSharedIsrcs = async (
  * lookup's, so sharing never makes a caller wait longer than its own budget. If the shared request fails,
  * or its caller aborts, the ISRC is looked up again with whatever is left of this lookup's budget; when
  * nothing is left and MusicBrainz was busy, this lookup rejects at once with a temporary `MusicBrainzError`.
+ * With `options.fresh` no ISRC is answered from the cache, though one already in flight is still shared.
  */
 export const lookupReleaseGroupsByIsrcs = async (
   isrcs: string[],
@@ -411,7 +416,7 @@ export const lookupReleaseGroupsByIsrcs = async (
   const shared: [string, Promise<MbReleaseGroup[]>][] = []
 
   for (const isrc of requested) {
-    const cached = ISRC_PATTERN.test(isrc) ? releaseGroupsByIsrcCache.get(isrc) : []
+    const cached = !ISRC_PATTERN.test(isrc) ? [] : options.fresh ? undefined : releaseGroupsByIsrcCache.get(isrc)
     const inFlight = releaseGroupsInFlightByIsrc.get(isrc)
     if (cached) {
       results.set(isrc, cached)
@@ -534,6 +539,7 @@ const isRecordingOf = (recording: MbRecording, artist: string, title: string): b
  * `options.retryBudgetMs`. A failure
  * rejects; a 404 gives an empty list, as does an empty artist or cleaned title, without a request.
  * Answers, empty ones included, are cached for 24 hours by artist and title; failures are not cached.
+ * With `options.fresh` the cache is not read, but the new answer is cached.
  */
 export const searchReleaseGroupsByRecording = async (
   artist: string,
@@ -544,7 +550,7 @@ export const searchReleaseGroupsByRecording = async (
   if (artist.trim() === '' || cleanSearchTitle(title) === '') return []
 
   const cacheKey = JSON.stringify([artist.trim(), title])
-  const cached = releaseGroupsByRecordingCache.get(cacheKey)
+  const cached = options.fresh ? undefined : releaseGroupsByRecordingCache.get(cacheKey)
   if (cached) return cached
 
   const { recordings = [] } = await readSearch(buildRecordingSearchUrl(artist, title), signal, options)
