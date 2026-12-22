@@ -121,7 +121,8 @@ const searchMusicBrainz = async (
  *
  * MusicBrainz is searched with the artist's qualifier removed, through the shared rate queue, retrying a busy
  * MusicBrainz for `retryBudgetMs`. A MusicBrainz failure does not reject: what was found is answered with
- * `musicBrainzUnavailable`. A Lidarr failure rejects, as does an abort of `signal`.
+ * `musicBrainzUnavailable`. A Lidarr failure rejects and stops the MusicBrainz searches still in flight, so they
+ * do not hold the shared rate queue; an abort of `signal` rejects and stops them too.
  */
 export const findReleases = async (
   lidarr: Pick<LidarrClient, 'lookupAlbums'>,
@@ -130,9 +131,16 @@ export const findReleases = async (
   retryBudgetMs: number,
 ): Promise<ReleaseLookup> => {
   const { artist, release } = query
+  const musicBrainzController = new AbortController()
+  const musicBrainzSignal = signal ? AbortSignal.any([signal, musicBrainzController.signal]) : musicBrainzController.signal
   const [albums, musicBrainz] = await Promise.all([
-    release === '' ? Promise.resolve([]) : lidarr.lookupAlbums(release, signal),
-    searchMusicBrainz(query, signal, retryBudgetMs),
+    release === ''
+      ? Promise.resolve([])
+      : lidarr.lookupAlbums(release, signal).catch((error: unknown): never => {
+          musicBrainzController.abort()
+          throw error
+        }),
+    searchMusicBrainz(query, musicBrainzSignal, retryBudgetMs),
   ])
   const isByArtist = (group: MbSearchedReleaseGroup): boolean => creditedArtist(group, artist) !== undefined
   const isMatch = (group: MbSearchedReleaseGroup): boolean => release !== '' && isByArtist(group) && isTitleOf(group.title, release)

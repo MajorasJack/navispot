@@ -911,6 +911,23 @@ describe('LidarrReviewDialog', () => {
       );
     });
 
+    it('offers no Add to MusicBrainz when MusicBrainz was busy', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+
+      await searchFor(found([], [], true), 'These Streets', 'Unfinished Business');
+
+      await vi.waitFor(() => expect(announced().join(' ')).toContain('MusicBrainz is busy'));
+      expect(within(searchPanel()).queryByRole('button', { name: 'Add to MusicBrainz' })).toBeNull();
+    });
+
+    it('asks to try again when MusicBrainz was busy and the release box is empty', async () => {
+      await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
+
+      await searchFor(found([], [], true), 'Irate', '');
+
+      await vi.waitFor(() => expect(announced()).toEqual(['MusicBrainz is busy, try again in a moment.']));
+    });
+
     it('lists only the artist\'s releases when the release box is empty', async () => {
       await renderIrateNotFound([irateTrack(0, 'Burning Bridges')]);
 

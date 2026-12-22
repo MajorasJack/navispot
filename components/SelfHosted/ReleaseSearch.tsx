@@ -36,6 +36,8 @@ type SearchState =
 
 export const MUSICBRAINZ_BUSY_NOTE = "MusicBrainz is busy, showing Lidarr results only."
 
+export const MUSICBRAINZ_BUSY_RETRY = "MusicBrainz is busy, try again in a moment."
+
 const SMALL_BUTTON_CLASSES =
   "px-3 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
 
@@ -58,8 +60,8 @@ const foundCounts = ({ matches, otherReleases }: ReleaseLookup): string =>
     .filter((part) => part !== null)
     .join(" and ")} found.`
 
-const hasNoMatch = ({ searched, lookup }: Extract<SearchState, { phase: "found" }>): boolean =>
-  lookup.matches.length === 0 && (searched.release !== "" || lookup.otherReleases.length === 0)
+const isMissingFromMusicBrainz = ({ searched, lookup }: Extract<SearchState, { phase: "found" }>): boolean =>
+  !lookup.musicBrainzUnavailable && lookup.matches.length === 0 && (searched.release !== "" || lookup.otherReleases.length === 0)
 
 const leadingSentence = ({ searched: { artist, release }, lookup }: Extract<SearchState, { phase: "found" }>): string | null => {
   const { matches, otherReleases, musicBrainzUnavailable } = lookup
@@ -73,6 +75,7 @@ const leadingSentence = ({ searched: { artist, release }, lookup }: Extract<Sear
 
 const foundSummary = (found: Extract<SearchState, { phase: "found" }>): string => {
   const { matches, otherReleases, musicBrainzUnavailable } = found.lookup
+  if (musicBrainzUnavailable && found.searched.release === "" && otherReleases.length === 0) return MUSICBRAINZ_BUSY_RETRY
 
   return [
     leadingSentence(found),
@@ -132,7 +135,9 @@ const ReleaseList = ({ title, releases, isDisabled, pickingId, onPick }: Release
  * disambiguation, year and type, with a Pick button, and a pick that fails shows its reason as an alert. A status
  * region announces the search and what it found, including when the release is not on MusicBrainz yet, when
  * nothing was found at all, and when MusicBrainz was busy so only Lidarr's results are shown; a failed search is
- * an alert. With `addToMusicBrainz`, a search with no match offers Add to MusicBrainz beside that message.
+ * an alert. With `addToMusicBrainz`, a search with no match offers Add to MusicBrainz beside that message, unless
+ * MusicBrainz was busy, as then it cannot tell the release is missing; a busy MusicBrainz with an empty Release
+ * box, where Lidarr is not searched, just asks to try again.
  * Cancel calls `onCancel`. Unmounting aborts the search in flight.
  */
 export function ReleaseSearch({
@@ -227,7 +232,7 @@ export function ReleaseSearch({
         <p role="status" className="text-xs text-zinc-600 dark:text-zinc-400 empty:hidden">
           {statusText(state)}
         </p>
-        {state.phase === "found" && hasNoMatch(state) && addToMusicBrainz !== null && (
+        {state.phase === "found" && isMissingFromMusicBrainz(state) && addToMusicBrainz !== null && (
           <button type="button" onClick={addToMusicBrainz.onAdd} disabled={addToMusicBrainz.isDisabled} className={`shrink-0 ${SMALL_BUTTON_CLASSES}`}>
             Add to MusicBrainz
           </button>

@@ -1394,6 +1394,21 @@ describe('musicbrainz server client', () => {
       ])
     })
 
+    it('lists both the credited name and the artist\'s own name when they differ', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          'release-groups': [releaseGroup({ 'artist-credit': [{ name: 'IHOW', artist: { name: 'In Her Own Words', disambiguation: 'pop punk band' } }] })],
+        }),
+      )
+
+      const [group] = await client.searchReleaseGroups({ artist: 'In Her Own Words' })
+
+      expect(group.artists).toEqual([
+        { name: 'IHOW', disambiguation: 'pop punk band' },
+        { name: 'In Her Own Words', disambiguation: 'pop punk band' },
+      ])
+    })
+
     it('gives no type, date or disambiguation when MusicBrainz has none', async () => {
       fetchMock.mockResolvedValue(
         jsonResponse({

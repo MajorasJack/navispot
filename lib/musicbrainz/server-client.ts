@@ -610,7 +610,10 @@ export interface MbSearchedReleaseGroup {
   title: string
   primaryType: MbReleaseGroup['primaryType']
   firstReleaseDate?: string
-  /** Each credited artist's name as credited, with what MusicBrainz says tells the artist apart, or null. */
+  /**
+   * Each credited artist's name as credited and, when it differs, the artist's own name, each with what
+   * MusicBrainz says tells the artist apart, or null.
+   */
   artists: { name: string; disambiguation: string | null }[]
 }
 
@@ -660,7 +663,8 @@ const readReleaseGroupSearch = async (
 /**
  * Searches MusicBrainz release groups by artist, and by release title too when `release` is not blank, using
  * the `artist` and `releasegroup` fields with both values Lucene-escaped. Answers up to 25 groups for a title
- * search and 100 for an artist search, in MusicBrainz's order, each with its credited artists; groups without
+ * search and 100 for an artist search, in MusicBrainz's order, each with its credited artists (both the name as
+ * credited and the artist's own name, when they differ); groups without
  * an id or title are skipped. MusicBrainz matches loosely, so callers compare the names themselves.
  *
  * The request shares the one-per-second rate queue and retries a busy MusicBrainz as `requestWithRetry` does,
@@ -688,12 +692,11 @@ export const searchReleaseGroups = async (
             title,
             primaryType: toPrimaryType(primaryType),
             ...(textOrNull(firstReleaseDate) === null ? {} : { firstReleaseDate: textOrNull(firstReleaseDate) as string }),
-            artists: credit
-              .map(({ name, artist: creditedArtist }) => ({
-                name: textOrNull(name) ?? textOrNull(creditedArtist?.name) ?? '',
-                disambiguation: textOrNull(creditedArtist?.disambiguation),
-              }))
-              .filter(({ name }) => name !== ''),
+            artists: credit.flatMap(({ name, artist: creditedArtist }) =>
+              [...new Set([textOrNull(name), textOrNull(creditedArtist?.name)])]
+                .filter((artistName): artistName is string => artistName !== null)
+                .map((artistName) => ({ name: artistName, disambiguation: textOrNull(creditedArtist?.disambiguation) })),
+            ),
           },
         ]
       : [],

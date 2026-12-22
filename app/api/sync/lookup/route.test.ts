@@ -152,8 +152,8 @@ describe('/api/sync/lookup', () => {
     await POST(request);
 
     expect(searchReleaseGroups.mock.calls).toEqual([
-      [{ artist: 'Irate', release: '1134' }, request.signal, { retryBudgetMs: 10_000 }],
-      [{ artist: 'Irate' }, request.signal, { retryBudgetMs: 10_000 }],
+      [{ artist: 'Irate', release: '1134' }, expect.any(AbortSignal), { retryBudgetMs: 10_000 }],
+      [{ artist: 'Irate' }, expect.any(AbortSignal), { retryBudgetMs: 10_000 }],
     ]);
   });
 
@@ -303,6 +303,46 @@ describe('/api/sync/lookup', () => {
       mentionsFailure: true,
       leaksKey: false,
     });
+  });
+
+  it('stops the MusicBrainz searches when the Lidarr search fails', async () => {
+    const { LidarrError } = await import('@/lib/self-hosted/lidarr/types');
+    const searchSignals: AbortSignal[] = [];
+    searchReleaseGroups.mockImplementation(
+      (_search: ReleaseGroupSearch, signal: AbortSignal) =>
+        new Promise((_, reject) => {
+          searchSignals.push(signal);
+          signal.addEventListener('abort', () => reject(signal.reason));
+        }),
+    );
+    lookupAlbums.mockRejectedValue(new LidarrError('unreachable', 'Lidarr could not be reached'));
+
+    const response = await POST(postLookup({ artist: 'These Streets', release: 'Unfinished Business' }));
+
+    expect({ status: response.status, aborted: searchSignals.map((signal) => signal.aborted) }).toEqual({ status: 502, aborted: [true, true] });
+  });
+
+  it('stops the MusicBrainz searches when the caller goes away', async () => {
+    const controller = new AbortController();
+    const searchSignals: AbortSignal[] = [];
+    searchReleaseGroups.mockImplementation(async (_search: ReleaseGroupSearch, signal: AbortSignal) => {
+      searchSignals.push(signal);
+      return [];
+    });
+    lookupAlbums.mockImplementation(async () => {
+      controller.abort();
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    });
+
+    await POST(
+      new Request('http://localhost/api/sync/lookup', {
+        method: 'POST',
+        body: JSON.stringify({ artist: 'These Streets', release: 'Unfinished Business' }),
+        signal: controller.signal,
+      }),
+    );
+
+    expect(searchSignals.map((signal) => signal.aborted)).toEqual([true, true]);
   });
 
   it('answers 499 without a body when the caller goes away', async () => {
