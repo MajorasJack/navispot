@@ -7,13 +7,17 @@ export const runtime = 'nodejs';
 const CLIENT_CLOSED_REQUEST = 499;
 
 /**
- * Searches Lidarr for releases by a free-text term, so the user can find a missing song's release themselves.
+ * Searches for a release by artist and release title, so the user can find a missing song's release themselves.
  *
- * The body is `{ term }`, trimmed and 1 to 200 characters. Answers 200 with `{ releases }`, at most 20, each with
- * its album title, artist, the artist's MusicBrainz disambiguation, year, type and whether Lidarr already has it;
- * 400 for a body that is not JSON or a bad term, 409 when Lidarr is not configured, 502 with the redacted error
- * when Lidarr fails, and 499 when the caller goes away. Nothing is requested: a release picked from these is
- * checked again by `/api/sync/resolve`. The search modules are loaded only once the request is authorised.
+ * The body is `{ artist, release }`, each trimmed: the artist is required, 1 to 200 characters, and the release
+ * is optional, at most 200 characters, where none lists only the artist's releases. Answers 200 with
+ * `{ matches, otherReleases, musicBrainzUnavailable }`: releases by the artist with that title from Lidarr and
+ * MusicBrainz, the artist's other MusicBrainz releases, and whether MusicBrainz could not be searched (then only
+ * Lidarr's matches are listed). Each release has its album title, artist, the artist's MusicBrainz
+ * disambiguation, year, type and whether Lidarr already has it. Answers 400 for a body that is not JSON or a bad
+ * field, 409 when Lidarr is not configured, 502 with the redacted error when Lidarr fails, and 499 when the
+ * caller goes away. Nothing is requested: a release picked from these is checked again by `/api/sync/resolve`.
+ * The search modules are loaded only once the request is authorised.
  */
 export const POST = async (request: Request): Promise<Response> => {
   const authorised = await authoriseSelfHostedRequest(request);
@@ -26,9 +30,10 @@ export const POST = async (request: Request): Promise<Response> => {
   const parsedBody = await readJsonBody(request);
   if (!parsedBody.ok) return Response.json({ error: 'Request body must be JSON' }, { status: 400 });
 
-  const [{ parseLookupBody }, { searchReleases }, { redactSecrets, selfHostedSecrets }] = await Promise.all([
+  const [{ parseLookupBody }, { findReleases }, { REVIEW_RETRY_BUDGET_MS }, { redactSecrets, selfHostedSecrets }] = await Promise.all([
     import('@/lib/self-hosted/lidarr/request-validation'),
     import('@/lib/self-hosted/lidarr/release-search'),
+    import('@/lib/self-hosted/lidarr/resolve-tracks'),
     import('@/lib/self-hosted/redact'),
   ]);
 
@@ -36,7 +41,9 @@ export const POST = async (request: Request): Promise<Response> => {
   if (!parsedLookup.ok) return Response.json({ error: parsedLookup.error }, { status: 400 });
 
   try {
-    return Response.json({ releases: await searchReleases(lidarr, parsedLookup.term, request.signal) });
+    return Response.json(
+      await findReleases(lidarr, { artist: parsedLookup.artist, release: parsedLookup.release }, request.signal, REVIEW_RETRY_BUDGET_MS),
+    );
   } catch (error) {
     if (request.signal.aborted) return new Response(null, { status: CLIENT_CLOSED_REQUEST });
     const message = error instanceof Error ? error.message : String(error);

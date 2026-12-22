@@ -9,9 +9,9 @@ export type ResolveBodyParseResult =
   | { ok: true; spotifyPlaylistId: string; positions: number[]; mode: ReleaseMode; foreignAlbumId?: string }
   | { ok: false; error: string }
 
-export type LookupBodyParseResult = { ok: true; term: string } | { ok: false; error: string }
+export type LookupBodyParseResult = { ok: true; artist: string; release: string } | { ok: false; error: string }
 
-export const MAX_LOOKUP_TERM_LENGTH = 200
+export const MAX_LOOKUP_FIELD_LENGTH = 200
 
 export type RequestBodyParseResult =
   | { ok: true; spotifyPlaylistId: string; items: RequestItem[] }
@@ -117,18 +117,28 @@ export const parseResolveBody = (body: unknown): ResolveBodyParseResult => {
   }
 }
 
+const trimmedText = (value: unknown): string | null => (typeof value === 'string' ? value.trim() : null)
+
 /**
- * Validates an untrusted body asking to search Lidarr for releases by a free-text term.
+ * Validates an untrusted body asking to search for a release by artist and release title.
  *
- * Returns the term trimmed, or a message safe to return to the browser when it is missing, not text, blank
- * or longer than `MAX_LOOKUP_TERM_LENGTH` characters once trimmed. Other fields are ignored.
+ * The artist is required, 1 to `MAX_LOOKUP_FIELD_LENGTH` characters once trimmed; the release is optional, at
+ * most `MAX_LOOKUP_FIELD_LENGTH` characters once trimmed, and a missing or blank release means "every release by
+ * the artist". Returns both trimmed (the release as '' when there is none), or a message safe to return to the
+ * browser. Other fields are ignored.
  */
 export const parseLookupBody = (body: unknown): LookupBodyParseResult => {
-  const term = isRecord(body) && typeof body.term === 'string' ? body.term.trim() : ''
+  const artist = isRecord(body) ? (trimmedText(body.artist) ?? '') : ''
+  const release = isRecord(body) && body.release !== undefined ? trimmedText(body.release) : ''
 
-  return term !== '' && term.length <= MAX_LOOKUP_TERM_LENGTH
-    ? { ok: true, term }
-    : { ok: false, error: `term must be 1 to ${MAX_LOOKUP_TERM_LENGTH} characters` }
+  if (artist === '' || artist.length > MAX_LOOKUP_FIELD_LENGTH) {
+    return { ok: false, error: `artist must be 1 to ${MAX_LOOKUP_FIELD_LENGTH} characters` }
+  }
+  if (release === null || release.length > MAX_LOOKUP_FIELD_LENGTH) {
+    return { ok: false, error: `release must be at most ${MAX_LOOKUP_FIELD_LENGTH} characters` }
+  }
+
+  return { ok: true, artist, release }
 }
 
 /**

@@ -1334,4 +1334,116 @@ describe('musicbrainz server client', () => {
       })
     })
   })
+
+  describe('searchReleaseGroups', () => {
+    const releaseGroup = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id: 'group-serotonin',
+      title: 'Serotonin',
+      'primary-type': 'EP',
+      'first-release-date': '2024-03-01',
+      'artist-credit': [{ name: 'In Her Own Words', joinphrase: '', artist: { id: 'artist-ihow', name: 'In Her Own Words', disambiguation: 'pop punk band' } }],
+      ...overrides,
+    })
+
+    const searchedQuery = (): string | null => new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('query')
+
+    it('searches release groups by the escaped release and artist fields', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ 'release-groups': [] }))
+
+      await client.searchReleaseGroups({ artist: 'AC/DC', release: 'Hells "Bells" (Live)' })
+
+      const url = new URL(String(fetchMock.mock.calls[0][0]))
+      expect({ path: `${url.origin}${url.pathname}`, query: url.searchParams.get('query'), limit: url.searchParams.get('limit'), format: url.searchParams.get('fmt') }).toEqual({
+        path: 'https://musicbrainz.org/ws/2/release-group',
+        query: 'releasegroup:"Hells \\"Bells\\" \\(Live\\)" AND artist:"AC\\/DC"',
+        limit: '25',
+        format: 'json',
+      })
+    })
+
+    it('escapes every Lucene special character', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ 'release-groups': [] }))
+
+      await client.searchReleaseGroups({ artist: 'a+b-c&d|e!f{g}h[i]j^k~l*m?n:o\\p' })
+
+      expect(searchedQuery()).toBe('artist:"a\\+b\\-c\\&d\\|e\\!f\\{g\\}h\\[i\\]j\\^k\\~l\\*m\\?n\\:o\\\\p"')
+    })
+
+    it('searches only the artist field, for up to 100 groups, without a release', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ 'release-groups': [] }))
+
+      await client.searchReleaseGroups({ artist: 'In Her Own Words' })
+
+      expect({ query: searchedQuery(), limit: new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('limit') }).toEqual({
+        query: 'artist:"In Her Own Words"',
+        limit: '100',
+      })
+    })
+
+    it('maps each release group with its credited artists and their disambiguation', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ 'release-groups': [releaseGroup()] }))
+
+      await expect(client.searchReleaseGroups({ artist: 'In Her Own Words', release: 'Serotonin' })).resolves.toEqual([
+        {
+          id: 'group-serotonin',
+          title: 'Serotonin',
+          primaryType: 'EP',
+          firstReleaseDate: '2024-03-01',
+          artists: [{ name: 'In Her Own Words', disambiguation: 'pop punk band' }],
+        },
+      ])
+    })
+
+    it('gives no type, date or disambiguation when MusicBrainz has none', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          'release-groups': [releaseGroup({ 'primary-type': null, 'first-release-date': '', 'artist-credit': [{ name: 'Irate', artist: { name: 'Irate', disambiguation: '' } }] })],
+        }),
+      )
+
+      const [group] = await client.searchReleaseGroups({ artist: 'Irate' })
+
+      expect(group).toEqual({ id: 'group-serotonin', title: 'Serotonin', primaryType: null, artists: [{ name: 'Irate', disambiguation: null }] })
+    })
+
+    it('skips release groups without an id or title', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ 'release-groups': [releaseGroup({ id: '' }), releaseGroup({ title: undefined }), releaseGroup({ id: 'group-kept' })] }))
+
+      const groups = await client.searchReleaseGroups({ artist: 'In Her Own Words' })
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-kept'])
+    })
+
+    it('answers nothing without a request for a blank artist', async () => {
+      await expect(client.searchReleaseGroups({ artist: '  ', release: 'Serotonin' })).resolves.toEqual([])
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('answers nothing for a 404', async () => {
+      fetchMock.mockResolvedValue(new Response('', { status: 404 }))
+
+      await expect(client.searchReleaseGroups({ artist: 'In Her Own Words' })).resolves.toEqual([])
+    })
+
+    it('rejects with a temporary error once a busy MusicBrainz outlasts the retry budget', async () => {
+      fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+
+      const search = client.searchReleaseGroups({ artist: 'In Her Own Words' }, undefined, { retryBudgetMs: 3_000 })
+      const settled = search.catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(await settled).toMatchObject({ name: 'MusicBrainzError', temporary: true })
+    })
+
+    it('asks MusicBrainz again each time rather than answering from a cache', async () => {
+      fetchMock.mockImplementation(async () => jsonResponse({ 'release-groups': [] }))
+
+      await client.searchReleaseGroups({ artist: 'In Her Own Words' })
+      const second = client.searchReleaseGroups({ artist: 'In Her Own Words' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await second
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+  })
 })

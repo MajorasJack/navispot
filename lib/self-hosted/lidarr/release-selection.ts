@@ -90,7 +90,7 @@ const isSameArtist = (candidateArtist: string, songArtist: string): boolean =>
   ) >= MINIMUM_SIMILARITY
 
 /** Compares two artist names strictly, also without a trailing qualifier such as "(NYC)" on either. */
-const isSameArtistStrictly = (candidateArtist: string, songArtist: string): boolean =>
+export const isSameArtistStrictly = (candidateArtist: string, songArtist: string): boolean =>
   isSameNameStrictly(candidateArtist, songArtist) ||
   isSameNameStrictly(withoutArtistQualifier(candidateArtist), withoutArtistQualifier(songArtist))
 

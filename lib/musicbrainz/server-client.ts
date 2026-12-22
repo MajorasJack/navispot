@@ -603,3 +603,99 @@ export const searchReleaseGroupsByRecording = async (
 
   return found
 }
+
+/** A release group found by a release group search, with the artists credited on it. */
+export interface MbSearchedReleaseGroup {
+  id: string
+  title: string
+  primaryType: MbReleaseGroup['primaryType']
+  firstReleaseDate?: string
+  /** Each credited artist's name as credited, with what MusicBrainz says tells the artist apart, or null. */
+  artists: { name: string; disambiguation: string | null }[]
+}
+
+/** What to search release groups for: always an artist, and a release title when one is given. */
+export interface ReleaseGroupSearch {
+  artist: string
+  release?: string
+}
+
+interface MbReleaseGroupSearchResponse {
+  'release-groups'?: {
+    id?: string
+    title?: string
+    'primary-type'?: string | null
+    'first-release-date'?: string | null
+    'artist-credit'?: { name?: string; artist?: { name?: string; disambiguation?: string | null } }[]
+  }[]
+}
+
+const TITLED_RELEASE_GROUP_LIMIT = 25
+const ARTIST_RELEASE_GROUP_LIMIT = 100
+
+const buildReleaseGroupSearchUrl = (artist: string, release: string): string =>
+  `${MUSICBRAINZ_BASE_URL}/release-group?query=${encodeURIComponent(
+    release === ''
+      ? `artist:"${escapeLucene(artist)}"`
+      : `releasegroup:"${escapeLucene(release)}" AND artist:"${escapeLucene(artist)}"`,
+  )}&fmt=json&limit=${release === '' ? ARTIST_RELEASE_GROUP_LIMIT : TITLED_RELEASE_GROUP_LIMIT}`
+
+const textOrNull = (value: string | null | undefined): string | null => (value?.trim() ? value.trim() : null)
+
+const readReleaseGroupSearch = async (
+  url: string,
+  signal: AbortSignal | undefined,
+  options: MusicBrainzRequestOptions,
+): Promise<MbReleaseGroupSearchResponse> => {
+  const response = await requestWithRetry(url, signal, options)
+
+  if (response.status === 404) return {}
+  if (!response.ok) throw new MusicBrainzError(`MusicBrainz responded with status ${response.status}`, false)
+
+  return (await response.json().catch((): never => {
+    throw new MusicBrainzError('MusicBrainz returned an unreadable response', false)
+  })) as MbReleaseGroupSearchResponse
+}
+
+/**
+ * Searches MusicBrainz release groups by artist, and by release title too when `release` is not blank, using
+ * the `artist` and `releasegroup` fields with both values Lucene-escaped. Answers up to 25 groups for a title
+ * search and 100 for an artist search, in MusicBrainz's order, each with its credited artists; groups without
+ * an id or title are skipped. MusicBrainz matches loosely, so callers compare the names themselves.
+ *
+ * The request shares the one-per-second rate queue and retries a busy MusicBrainz as `requestWithRetry` does,
+ * for `options.retryBudgetMs`. A blank artist answers nothing without a request, as does a 404. Answers are not
+ * cached, so a release just added to MusicBrainz shows at once. A failure, or an abort of `signal`, rejects.
+ */
+export const searchReleaseGroups = async (
+  { artist, release = '' }: ReleaseGroupSearch,
+  signal?: AbortSignal,
+  options: MusicBrainzRequestOptions = {},
+): Promise<MbSearchedReleaseGroup[]> => {
+  if (artist.trim() === '') return []
+
+  const { 'release-groups': groups = [] } = await readReleaseGroupSearch(
+    buildReleaseGroupSearchUrl(artist.trim(), release.trim()),
+    signal,
+    options,
+  )
+
+  return groups.flatMap(({ id, title, 'primary-type': primaryType, 'first-release-date': firstReleaseDate, 'artist-credit': credit = [] }): MbSearchedReleaseGroup[] =>
+    typeof id === 'string' && id !== '' && typeof title === 'string' && title !== ''
+      ? [
+          {
+            id,
+            title,
+            primaryType: toPrimaryType(primaryType),
+            ...(textOrNull(firstReleaseDate) === null ? {} : { firstReleaseDate: textOrNull(firstReleaseDate) as string }),
+            artists: credit
+              .map(({ name, artist: creditedArtist }) => ({
+                name: textOrNull(name) ?? textOrNull(creditedArtist?.name) ?? '',
+                disambiguation: textOrNull(creditedArtist?.disambiguation),
+              }))
+              .filter(({ name }) => name !== ''),
+          },
+        ]
+      : [],
+  )
+}

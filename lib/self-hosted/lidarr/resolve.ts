@@ -288,8 +288,12 @@ export const prefetchIsrcLookup = (
   return async (isrc: string): Promise<MbReleaseGroup[]> => (await pendingGroups).get(normaliseIsrc(isrc)) ?? []
 }
 
-/** Shown for a song whose chosen release Lidarr's lookup does not know. */
-export const CHOSEN_RELEASE_NOT_FOUND_MESSAGE = 'Lidarr could not find this release'
+/**
+ * Shown for a song whose chosen release Lidarr's lookup does not know, such as one just added to MusicBrainz
+ * that Lidarr's metadata has not caught up with.
+ */
+export const CHOSEN_RELEASE_NOT_FOUND_MESSAGE =
+  "Lidarr doesn't have this release yet — try again later, or it may still be syncing from MusicBrainz"
 
 /**
  * Resolves a song to the release the user chose, by MusicBrainz release group id, as found by Lidarr's

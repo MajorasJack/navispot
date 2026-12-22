@@ -84,18 +84,28 @@ describe('parseResolveBody with a chosen release', () => {
 })
 
 describe('parseLookupBody', () => {
-  it('accepts a term, trimmed', () => {
-    const term = randomText('term')
-
-    expect(parseLookupBody({ term: `  ${term}  `, extra: true })).toEqual({ ok: true, term })
+  it('accepts an artist and a release, trimmed', () => {
+    expect(parseLookupBody({ artist: '  These Streets ', release: ' Unfinished Business  ', extra: true })).toEqual({
+      ok: true,
+      artist: 'These Streets',
+      release: 'Unfinished Business',
+    })
   })
 
-  it('accepts a term of 200 characters', () => {
-    expect(parseLookupBody({ term: 'x'.repeat(200) })).toEqual({ ok: true, term: 'x'.repeat(200) })
+  it.each([[{ artist: 'In Her Own Words' }], [{ artist: 'In Her Own Words', release: '   ' }]])('accepts %j with no release', (body) => {
+    expect(parseLookupBody(body)).toEqual({ ok: true, artist: 'In Her Own Words', release: '' })
   })
 
-  it.each([[{}], [{ term: 7 }], [{ term: '   ' }], [{ term: 'x'.repeat(201) }], [null], [[]]])('refuses %j', (body) => {
-    expect(parseLookupBody(body)).toEqual({ ok: false, error: 'term must be 1 to 200 characters' })
+  it('accepts an artist and a release of 200 characters each', () => {
+    expect(parseLookupBody({ artist: 'a'.repeat(200), release: 'r'.repeat(200) })).toEqual({ ok: true, artist: 'a'.repeat(200), release: 'r'.repeat(200) })
+  })
+
+  it.each([[{}], [{ artist: 7 }], [{ artist: '   ', release: 'Serotonin' }], [{ artist: 'x'.repeat(201) }], [null], [[]]])('refuses the artist of %j', (body) => {
+    expect(parseLookupBody(body)).toEqual({ ok: false, error: 'artist must be 1 to 200 characters' })
+  })
+
+  it.each([[{ artist: 'Irate', release: 7 }], [{ artist: 'Irate', release: 'x'.repeat(201) }]])('refuses the release of %j', (body) => {
+    expect(parseLookupBody(body)).toEqual({ ok: false, error: 'release must be at most 200 characters' })
   })
 })
 

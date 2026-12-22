@@ -567,7 +567,7 @@ describe('resolveTracksAsRelease', () => {
 
     const [result] = await resolveTracksAsRelease({ lidarr: { lookupAlbums } }, [track], randomText('unknown-release'), 'full-release')
 
-    expect(result).toMatchObject({ release: null, error: 'Lidarr could not find this release', errorKind: 'permanent' })
+    expect(result).toMatchObject({ release: null, error: "Lidarr doesn't have this release yet — try again later, or it may still be syncing from MusicBrainz", errorKind: 'permanent' })
   })
 
   it('blocks a chosen release whose new artist shares a name with a different library artist', async () => {

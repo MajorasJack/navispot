@@ -291,7 +291,7 @@ describe('/api/sync/resolve', () => {
       );
 
       expect((await response.json()).results).toEqual([
-        { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not find this release', errorKind: 'permanent' },
+        { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: "Lidarr doesn't have this release yet — try again later, or it may still be syncing from MusicBrainz", errorKind: 'permanent' },
       ]);
     });
 

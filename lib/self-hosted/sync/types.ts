@@ -115,6 +115,16 @@ export interface LidarrReleaseSummary {
   inLidarr: boolean;
 }
 
+/** What a search for a release by artist and title found, for the user to pick one. */
+export interface ReleaseLookup {
+  /** Releases by the artist whose title is the one searched for, or extends it, such as "Serotonin (Deluxe)". */
+  matches: LidarrReleaseSummary[];
+  /** The artist's other releases on MusicBrainz, newest first. */
+  otherReleases: LidarrReleaseSummary[];
+  /** True when MusicBrainz could not be searched, so only what Lidarr found is listed. */
+  musicBrainzUnavailable: boolean;
+}
+
 export interface StoredWait {
   trackKey: string;
   mode: ReleaseMode;
