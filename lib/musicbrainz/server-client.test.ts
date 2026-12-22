@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type ClientModule = typeof import('./server-client')
 
+const CLIENT_STATE_KEY = Symbol.for('navispot.musicBrainzClient')
+
+const busyWarmKeyCount = (): number =>
+  ((globalThis as Record<symbol, { busyWarmKeysUntil: Map<string, number> }>)[CLIENT_STATE_KEY]).busyWarmKeysUntil.size
+
 const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
   new Response(JSON.stringify(body), { status: 200, ...init })
 
@@ -20,6 +25,7 @@ describe('musicbrainz server client', () => {
   beforeEach(async () => {
     vi.useFakeTimers()
     vi.resetModules()
+    delete (globalThis as Record<symbol, unknown>)[CLIENT_STATE_KEY]
     fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     client = await import('./server-client')
@@ -317,6 +323,32 @@ describe('musicbrainz server client', () => {
       await client.lookupReleaseGroupsByIsrcs([firstIsrc])
 
       expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('shares its cache with another copy of the module in the same process', async () => {
+      fetchMock.mockImplementation(async () => searchResponse([]))
+      await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      vi.resetModules()
+      const otherCopy: ClientModule = await import('./server-client')
+
+      await otherCopy.lookupReleaseGroupsByIsrcs([firstIsrc])
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('shares its rate queue with another copy of the module in the same process', async () => {
+      fetchMock.mockImplementation(async () => searchResponse([]))
+      await client.lookupReleaseGroupsByIsrcs([firstIsrc])
+      vi.resetModules()
+      const otherCopy: ClientModule = await import('./server-client')
+
+      const lookup = otherCopy.lookupReleaseGroupsByIsrcs([secondIsrc])
+      await vi.advanceTimersByTimeAsync(500)
+      const callsBeforeInterval = fetchMock.mock.calls.length
+      await vi.advanceTimersByTimeAsync(500)
+      await lookup
+
+      expect({ before: callsBeforeInterval, after: fetchMock.mock.calls.length }).toEqual({ before: 1, after: 2 })
     })
 
     it('searches a cached ISRC again when asked for a fresh answer', async () => {
@@ -691,6 +723,20 @@ describe('musicbrainz server client', () => {
           blocked: blockedIsrcs.some((isrc) => allRequestedIsrcs().includes(isrc)),
           later: laterIsrcs.every((isrc) => allRequestedIsrcs().includes(isrc)),
         }).toEqual({ blocked: false, later: true })
+      })
+
+      it('forgets busy pauses that have ended when pausing another key', async () => {
+        fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+        const firstWarm = client.warmReleaseGroupsByIsrcs(randomKey(), randomIsrcs(2), { retryBudgetMs: 10_000 })
+        await vi.advanceTimersByTimeAsync(8000)
+        await firstWarm
+        await vi.advanceTimersByTimeAsync(61_000)
+
+        const secondWarm = client.warmReleaseGroupsByIsrcs(randomKey(), randomIsrcs(2), { retryBudgetMs: 10_000 })
+        await vi.advanceTimersByTimeAsync(8000)
+        await secondWarm
+
+        expect(busyWarmKeyCount()).toBe(1)
       })
 
       it('stops two minutes after the last batch for its key', async () => {

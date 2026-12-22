@@ -1,7 +1,7 @@
 import 'server-only'
 import { normalizeArtistName } from '@/lib/matching/fuzzy'
 import { cleanSearchTitle, normaliseTitle } from '@/lib/self-hosted/lidarr/release-selection'
-import { createTtlCache } from '@/lib/support/ttl-cache'
+import { createTtlCache, type TtlCache } from '@/lib/support/ttl-cache'
 import { untilAborted } from '@/lib/support/until-aborted'
 
 export interface MbReleaseGroup {
@@ -133,13 +133,6 @@ export const createRateQueue = (
   }
 }
 
-const enqueueRequest = createRateQueue(RATE_INTERVAL_MS)
-
-const releaseGroupsByIsrcCache = createTtlCache<string, MbReleaseGroup[]>({
-  ttlMs: ISRC_CACHE_TTL_MS,
-  maxEntries: ISRC_CACHE_MAX_ENTRIES,
-})
-
 interface InFlightIsrc {
   groups: Promise<MbReleaseGroup[]>
   /** When the request's retry budget runs out, as a `Date.now()` time. */
@@ -153,16 +146,48 @@ interface IsrcWarm {
   idleTimer: ReturnType<typeof setTimeout>
 }
 
-const releaseGroupsInFlightByIsrc = new Map<string, InFlightIsrc>()
+/** The client's shared state: one rate queue and one set of caches for the whole server process. */
+interface MusicBrainzClientState {
+  enqueueRequest: ReturnType<typeof createRateQueue>
+  releaseGroupsByIsrcCache: TtlCache<string, MbReleaseGroup[]>
+  releaseGroupsInFlightByIsrc: Map<string, InFlightIsrc>
+  warmsByKey: Map<string, IsrcWarm>
+  busyWarmKeysUntil: Map<string, number>
+  releaseGroupsByRecordingCache: TtlCache<string, MbReleaseGroup[]>
+}
 
-const warmsByKey = new Map<string, IsrcWarm>()
+const CLIENT_STATE_KEY: unique symbol = Symbol.for('navispot.musicBrainzClient') as never
 
-const busyWarmKeysUntil = new Map<string, number>()
+type ClientStateHolder = typeof globalThis & { [CLIENT_STATE_KEY]?: MusicBrainzClientState }
 
-const releaseGroupsByRecordingCache = createTtlCache<string, MbReleaseGroup[]>({
-  ttlMs: RECORDING_CACHE_TTL_MS,
-  maxEntries: RECORDING_CACHE_MAX_ENTRIES,
+/**
+ * Next bundles `instrumentation.ts` (the reconciler) separately from the route handlers, so this module can be
+ * loaded more than once in one process. Its state lives on `globalThis`, so every copy shares one rate queue,
+ * one set of caches and one set of in-flight lookups and warms.
+ */
+const clientState = ((globalThis as ClientStateHolder)[CLIENT_STATE_KEY] ??= {
+  enqueueRequest: createRateQueue(RATE_INTERVAL_MS),
+  releaseGroupsByIsrcCache: createTtlCache<string, MbReleaseGroup[]>({
+    ttlMs: ISRC_CACHE_TTL_MS,
+    maxEntries: ISRC_CACHE_MAX_ENTRIES,
+  }),
+  releaseGroupsInFlightByIsrc: new Map<string, InFlightIsrc>(),
+  warmsByKey: new Map<string, IsrcWarm>(),
+  busyWarmKeysUntil: new Map<string, number>(),
+  releaseGroupsByRecordingCache: createTtlCache<string, MbReleaseGroup[]>({
+    ttlMs: RECORDING_CACHE_TTL_MS,
+    maxEntries: RECORDING_CACHE_MAX_ENTRIES,
+  }),
 })
+
+const {
+  enqueueRequest,
+  releaseGroupsByIsrcCache,
+  releaseGroupsInFlightByIsrc,
+  warmsByKey,
+  busyWarmKeysUntil,
+  releaseGroupsByRecordingCache,
+} = clientState
 
 const buildSearchUrl = (isrcs: string[], offset: number): string =>
   `${MUSICBRAINZ_BASE_URL}/recording?query=${encodeURIComponent(isrcs.map((isrc) => `isrc:${isrc}`).join(' OR '))}&limit=${PAGE_SIZE}&offset=${offset}&fmt=json`
@@ -446,6 +471,15 @@ const startIdleTimer = (controller: AbortController): ReturnType<typeof setTimeo
   return timer
 }
 
+/** Pauses warms for a key after a busy MusicBrainz, first dropping pauses that have ended so the map stays small. */
+const pauseBusyWarmKey = (warmKey: string): void => {
+  const now = Date.now()
+  busyWarmKeysUntil.forEach((pausedUntil, pausedKey) => {
+    if (pausedUntil <= now) busyWarmKeysUntil.delete(pausedKey)
+  })
+  busyWarmKeysUntil.set(warmKey, now + WARM_BUSY_PAUSE_MS)
+}
+
 const warmInTurn = async (warmKey: string, warm: IsrcWarm, options: MusicBrainzRequestOptions): Promise<void> => {
   warm.queued = warm.queued.filter(isWarmable)
   if (warm.queued.length === 0 || warm.controller.signal.aborted) return
@@ -455,7 +489,7 @@ const warmInTurn = async (warmKey: string, warm: IsrcWarm, options: MusicBrainzR
     (error: unknown): { error: unknown } => ({ error }),
   )
   if (failure === null) return warmInTurn(warmKey, warm, options)
-  if (isBusyFailure(failure.error)) busyWarmKeysUntil.set(warmKey, Date.now() + WARM_BUSY_PAUSE_MS)
+  if (isBusyFailure(failure.error)) pauseBusyWarmKey(warmKey)
 }
 
 /**
