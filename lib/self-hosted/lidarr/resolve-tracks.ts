@@ -10,7 +10,7 @@ import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
 import type { ReleaseMode, ResolvedTrack, TrackState } from '@/lib/self-hosted/sync/types'
 import { artistClashMessage, findArtistNameClash, findNewArtistClashes, newArtistClashMessage } from './artist-clash'
 import type { LidarrClient } from './client'
-import { prefetchIsrcLookup, resolveSong, type RecordingSearch } from './resolve'
+import { prefetchIsrcLookup, resolveChosenRelease, resolveSong, type RecordingSearch } from './resolve'
 import { isAlbumComplete } from './start-request'
 import type { LidarrAlbum, LidarrAlbumLookup, LidarrArtist, ResolveResult, SongToResolve } from './types'
 
@@ -228,6 +228,21 @@ export const resolveTracks = async (
   }
 
   const results = await mapWithConcurrency(songs, RESOLVE_CONCURRENCY, (song) => resolveSong(song, dependencies))
+
+  return checkReleases(lidarr, lookup, results, signal)
+}
+
+/**
+ * Applies the checks every resolved release gets before it is shown: an artist name clash with Lidarr's
+ * library or another new artist here (`blockedReason`), already downloaded (`complete`), and a download
+ * waiting for import (`waitingForImport`).
+ */
+const checkReleases = async (
+  lidarr: ResolveTracksDependencies['lidarr'],
+  lookup: RememberingLookup,
+  results: ResolveResult[],
+  signal?: AbortSignal,
+): Promise<ResolvedTrack[]> => {
   const [artists, albumsWaitingForImport] = await Promise.all([
     listArtistsIfNeeded(lidarr, results, lookup, signal),
     readAlbumsWaitingForImport(lidarr, results, signal),
@@ -237,6 +252,29 @@ export const resolveTracks = async (
   )
 
   return results.map((result) => toResolvedTrack(result, lookup, { artists, newArtistClashes }, albumsWaitingForImport))
+}
+
+/**
+ * Resolves playlist tracks to the release the user chose for them, by its MusicBrainz release group id.
+ *
+ * Lidarr's lookup is asked for that release once; when it does not know it, every track carries an error and
+ * no release, so nothing unchecked can be requested. A found release goes through the same checks as
+ * `resolveTracks` gives a release it finds: an artist name clash sets `blockedReason`, and `complete` and
+ * `waitingForImport` are read from Lidarr. Results keep the order of `tracks`; an abort rejects.
+ */
+export const resolveTracksAsRelease = async (
+  { lidarr }: Pick<ResolveTracksDependencies, 'lidarr'>,
+  tracks: StoredTrack[],
+  foreignAlbumId: string,
+  mode: ReleaseMode,
+  signal?: AbortSignal,
+): Promise<ResolvedTrack[]> => {
+  const lookup = rememberingLookup(lidarr)
+  const results = await Promise.all(
+    tracks.map((track) => resolveChosenRelease(toSong(track, mode), foreignAlbumId, { lidarr: lookup, signal })),
+  )
+
+  return checkReleases(lidarr, lookup, results, signal)
 }
 
 /**

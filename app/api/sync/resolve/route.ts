@@ -36,6 +36,11 @@ const unresolved = (position: number, error: string): ResolvedTrack => ({
  * to it; it outlives the request, stopping when everything is cached, at its first failure, or two minutes after
  * the playlist's last batch. The answer does not wait for it and a failure there is ignored. The store
  * and resolver modules are loaded only once the request is authorised.
+ *
+ * With `foreignAlbumId`, the release the user chose in the review, every missing song is resolved to that release
+ * instead of being looked up, and nothing is warmed. The release must be one Lidarr's lookup returns for that id,
+ * otherwise the songs come back with an error and no release; a found one gets the same checks as any other
+ * (name clash, already downloaded, waiting for import), so the review shows it like a release it found itself.
  */
 export const POST = async (request: Request): Promise<Response> => {
   const authorised = await authoriseSelfHostedRequest(request);
@@ -50,8 +55,12 @@ export const POST = async (request: Request): Promise<Response> => {
   const parsedRequest = parseResolveBody(parsedBody.body);
   if (!parsedRequest.ok) return Response.json({ error: parsedRequest.error }, { status: 400 });
 
-  const { spotifyPlaylistId, positions, mode } = parsedRequest;
-  const [{ loadPlaylistForReconcile }, { resolveTracks, warmIsrcCache, isMissingTrack, REVIEW_RETRY_BUDGET_MS }, { withSharedArtistList }] = await Promise.all([
+  const { spotifyPlaylistId, positions, mode, foreignAlbumId } = parsedRequest;
+  const [
+    { loadPlaylistForReconcile },
+    { resolveTracks, resolveTracksAsRelease, warmIsrcCache, isMissingTrack, REVIEW_RETRY_BUDGET_MS },
+    { withSharedArtistList },
+  ] = await Promise.all([
     import('@/lib/self-hosted/sync/playlist-store'),
     import('@/lib/self-hosted/lidarr/resolve-tracks'),
     import('@/lib/self-hosted/lidarr/artist-list-cache'),
@@ -65,24 +74,25 @@ export const POST = async (request: Request): Promise<Response> => {
     const track = tracksByPosition.get(position);
     return track && isMissingTrack(track) ? [track] : [];
   });
+  const lidarr = withSharedArtistList(selfHostedRuntime.lidarr);
   let resolvedTracks: ResolvedTrack[];
   try {
-    resolvedTracks = await resolveTracks(
-      { lidarr: withSharedArtistList(selfHostedRuntime.lidarr), retryBudgetMs: REVIEW_RETRY_BUDGET_MS },
-      missingTracks,
-      mode,
-      request.signal
-    );
+    resolvedTracks =
+      foreignAlbumId === undefined
+        ? await resolveTracks({ lidarr, retryBudgetMs: REVIEW_RETRY_BUDGET_MS }, missingTracks, mode, request.signal)
+        : await resolveTracksAsRelease({ lidarr }, missingTracks, foreignAlbumId, mode, request.signal);
   } catch (error) {
     if (request.signal.aborted) return new Response(null, { status: CLIENT_CLOSED_REQUEST });
     throw error;
   }
-  const requestedPositions = new Set(positions);
-  warmIsrcCache(
-    spotifyPlaylistId,
-    playlist.tracks.filter((track) => isMissingTrack(track) && !requestedPositions.has(track.position)),
-    REVIEW_RETRY_BUDGET_MS
-  ).catch((): void => undefined);
+  if (foreignAlbumId === undefined) {
+    const requestedPositions = new Set(positions);
+    warmIsrcCache(
+      spotifyPlaylistId,
+      playlist.tracks.filter((track) => isMissingTrack(track) && !requestedPositions.has(track.position)),
+      REVIEW_RETRY_BUDGET_MS
+    ).catch((): void => undefined);
+  }
 
   const resolvedByPosition = new Map(resolvedTracks.map((result) => [result.position, result]));
   const secrets = selfHostedSecrets(selfHostedRuntime.config);

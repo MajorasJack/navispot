@@ -4,6 +4,7 @@ import {
   fetchNeedsYou,
   fetchPlaylistTracks,
   fetchWaits,
+  lookupReleases,
   resolveMissing,
   startWait,
   stopRequest,
@@ -12,7 +13,7 @@ import {
   warmReview,
 } from './lidarr-client';
 import { ACCESS_CODE_HEADER } from './types';
-import type { ListedWait, PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
+import type { LidarrReleaseSummary, ListedWait, PlaylistTrackSummary, ReleaseRequestSummary, RequestItem, ResolvedTrack } from './sync/types';
 
 const jsonResponse = (body: unknown, status: number = 200): Response =>
   new Response(JSON.stringify(body), { status });
@@ -107,6 +108,50 @@ describe('lidarr-client', () => {
       'POST',
       { spotifyPlaylistId: 'playlist-1', positions: [0], mode: 'single' },
     ]);
+  });
+
+  it('sends the chosen release with the positions to resolve', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ results: [resolvedTrack] }));
+
+    await resolveMissing({ spotifyPlaylistId: 'playlist-1', positions: [0], mode: 'full-release', foreignAlbumId: 'chosen-album' }, 'secret-code', signal);
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      spotifyPlaylistId: 'playlist-1',
+      positions: [0],
+      mode: 'full-release',
+      foreignAlbumId: 'chosen-album',
+    });
+  });
+
+  it('searches Lidarr for releases by a term with the access code', async () => {
+    const release: LidarrReleaseSummary = {
+      foreignAlbumId: 'album-a',
+      albumTitle: '11:34',
+      artistName: 'Irate',
+      artistDisambiguation: 'US hardcore band, NYC',
+      releaseType: 'Album',
+      year: 2019,
+      inLidarr: false,
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ releases: [release] }));
+
+    const releases = await lookupReleases('Irate 1134', 'secret-code', signal);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect({ releases, url, method: init.method, code: init.headers[ACCESS_CODE_HEADER], body: JSON.parse(init.body), signal: init.signal }).toEqual({
+      releases: [release],
+      url: '/api/sync/lookup',
+      method: 'POST',
+      code: 'secret-code',
+      body: { term: 'Irate 1134' },
+      signal,
+    });
+  });
+
+  it('rejects a refused search with the server\'s message', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Lidarr search failed: Lidarr could not be reached' }, 502));
+
+    await expect(lookupReleases('Irate 1134', 'secret-code', signal)).rejects.toThrow('Lidarr search failed: Lidarr could not be reached');
   });
 
   it('asks the server to warm up a playlist\'s review with the access code', async () => {

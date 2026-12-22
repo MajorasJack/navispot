@@ -8,6 +8,7 @@ import {
   parseCancelWaitBody,
   parseRequestBody,
   parseRequestId,
+  parseLookupBody,
   parseResolveBody,
   parseWaitBody,
   parseWarmBody,
@@ -57,6 +58,44 @@ describe('parseResolveBody', () => {
       ok: false,
       error: 'Resolve at most 20 songs at a time',
     })
+  })
+})
+
+describe('parseResolveBody with a chosen release', () => {
+  it('accepts a chosen release', () => {
+    const spotifyPlaylistId = randomText('playlist')
+    const foreignAlbumId = randomText('release-group')
+
+    expect(parseResolveBody({ spotifyPlaylistId, positions: [0], mode: 'full-release', foreignAlbumId })).toEqual({
+      ok: true,
+      spotifyPlaylistId,
+      positions: [0],
+      mode: 'full-release',
+      foreignAlbumId,
+    })
+  })
+
+  it.each([[''], [42], ['x'.repeat(201)]])('refuses a chosen release of %j', (foreignAlbumId) => {
+    expect(parseResolveBody({ spotifyPlaylistId: randomText('playlist'), positions: [0], mode: 'single', foreignAlbumId })).toEqual({
+      ok: false,
+      error: 'foreignAlbumId must be 1 to 200 characters',
+    })
+  })
+})
+
+describe('parseLookupBody', () => {
+  it('accepts a term, trimmed', () => {
+    const term = randomText('term')
+
+    expect(parseLookupBody({ term: `  ${term}  `, extra: true })).toEqual({ ok: true, term })
+  })
+
+  it('accepts a term of 200 characters', () => {
+    expect(parseLookupBody({ term: 'x'.repeat(200) })).toEqual({ ok: true, term: 'x'.repeat(200) })
+  })
+
+  it.each([[{}], [{ term: 7 }], [{ term: '   ' }], [{ term: 'x'.repeat(201) }], [null], [[]]])('refuses %j', (body) => {
+    expect(parseLookupBody(body)).toEqual({ ok: false, error: 'term must be 1 to 200 characters' })
   })
 })
 

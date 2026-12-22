@@ -103,6 +103,18 @@ export interface ResolvedTrack {
   errorKind?: 'temporary' | 'permanent' | 'not-missing';
 }
 
+/** A release Lidarr's search found for a free-text term, offered when the user looks for a song's release themselves. */
+export interface LidarrReleaseSummary {
+  foreignAlbumId: string;
+  albumTitle: string;
+  artistName: string;
+  /** What MusicBrainz says tells the artist apart from others of the same name, or null when it says nothing. */
+  artistDisambiguation: string | null;
+  releaseType: string;
+  year: number | null;
+  inLidarr: boolean;
+}
+
 export interface StoredWait {
   trackKey: string;
   mode: ReleaseMode;

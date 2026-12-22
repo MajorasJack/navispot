@@ -265,6 +265,64 @@ describe('/api/sync/resolve', () => {
     expect(resolveSpy.mock.calls[0][3]).toBe(request.signal);
   });
 
+  describe('with a chosen release', () => {
+    it('resolves the missing songs to the chosen release Lidarr knows', async () => {
+      const tracks = [buildTrack(), buildTrack()];
+      const spotifyPlaylistId = savePlaylist(tracks, ['not-found', 'not-found']);
+      const chosen = albumFor(tracks[0]);
+      lookupAlbums.mockImplementation(async (term: string) => (term === `lidarr:${chosen.foreignAlbumId}` ? [chosen] : []));
+
+      const response = await POST(
+        postResolve({ spotifyPlaylistId, positions: [0, 1], mode: 'full-release', foreignAlbumId: chosen.foreignAlbumId }),
+      );
+
+      const { results } = await response.json();
+      expect(results.map((result: { position: number; release: { foreignAlbumId: string } | null }) => [result.position, result.release?.foreignAlbumId])).toEqual([
+        [0, chosen.foreignAlbumId],
+        [1, chosen.foreignAlbumId],
+      ]);
+    });
+
+    it('offers no release Lidarr does not know', async () => {
+      const spotifyPlaylistId = savePlaylist([buildTrack()], ['not-found']);
+
+      const response = await POST(
+        postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release', foreignAlbumId: randomText('made-up') }),
+      );
+
+      expect((await response.json()).results).toEqual([
+        { position: 0, release: null, foundBy: null, fellBackToAlbum: false, error: 'Lidarr could not find this release', errorKind: 'permanent' },
+      ]);
+    });
+
+    it('still explains a song that is not missing', async () => {
+      const spotifyPlaylistId = savePlaylist([buildTrack()], ['matched']);
+
+      const response = await POST(
+        postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release', foreignAlbumId: randomText('release') }),
+      );
+
+      expect((await response.json()).results[0]).toMatchObject({ error: 'Song is not missing', errorKind: 'not-missing' });
+      expect(lookupAlbums).not.toHaveBeenCalled();
+    });
+
+    it('does not warm the MusicBrainz cache', async () => {
+      const spotifyPlaylistId = savePlaylist([buildTrack(), buildTrack()], ['not-found', 'not-found']);
+      vi.spyOn(resolveTracksModule, 'resolveTracksAsRelease').mockResolvedValue([]);
+      const warmSpy = vi.spyOn(resolveTracksModule, 'warmIsrcCache').mockResolvedValue(undefined);
+
+      await POST(postResolve({ spotifyPlaylistId, positions: [0], mode: 'full-release', foreignAlbumId: randomText('release') }));
+
+      expect(warmSpy).not.toHaveBeenCalled();
+    });
+
+    it('answers 400 for an empty chosen release', async () => {
+      const response = await POST(postResolve({ spotifyPlaylistId: randomText('playlist'), positions: [0], mode: 'single', foreignAlbumId: '' }));
+
+      expect(response.status).toBe(400);
+    });
+  });
+
   describe('warming the MusicBrainz cache', () => {
     const randomIsrc = (): string =>
       `GB${Math.random().toString(36).slice(2, 5).toUpperCase()}${String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0')}`;

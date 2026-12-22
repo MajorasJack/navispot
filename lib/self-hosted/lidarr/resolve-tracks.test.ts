@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as musicBrainzClient from '@/lib/musicbrainz/server-client'
 import type { MbReleaseGroup } from '@/lib/musicbrainz/server-client'
 import type { StoredTrack } from '@/lib/self-hosted/sync/playlist-store'
-import { resolveTracks, warmIsrcCache } from './resolve-tracks'
+import { resolveTracks, resolveTracksAsRelease, warmIsrcCache } from './resolve-tracks'
 import type { LidarrQueueItem } from './client'
 import { LidarrError, type LidarrAlbum, type LidarrArtist } from './types'
 
@@ -540,3 +540,84 @@ describe('warmIsrcCache', () => {
     expect(warmSpy).toHaveBeenCalledWith(warmKey, isrcs, { retryBudgetMs })
   })
 })
+
+describe('resolveTracksAsRelease', () => {
+  it('resolves every track to the chosen release with one Lidarr lookup', async () => {
+    const tracks = [buildTrack(0), buildTrack(1)]
+    const album = albumFor(tracks[0])
+    const lookupAlbums = vi.fn().mockResolvedValue([album])
+
+    const results = await resolveTracksAsRelease({ lidarr: { lookupAlbums } }, tracks, album.foreignAlbumId, 'full-release')
+
+    expect({
+      lookups: lookupAlbums.mock.calls.map(([term]) => term),
+      releases: results.map((result) => [result.position, result.release?.foreignAlbumId, result.error]),
+    }).toEqual({
+      lookups: [`lidarr:${album.foreignAlbumId}`],
+      releases: [
+        [0, album.foreignAlbumId, null],
+        [1, album.foreignAlbumId, null],
+      ],
+    })
+  })
+
+  it('accepts no release that Lidarr does not return for the id', async () => {
+    const track = buildTrack(0)
+    const lookupAlbums = vi.fn().mockResolvedValue([albumFor(track)])
+
+    const [result] = await resolveTracksAsRelease({ lidarr: { lookupAlbums } }, [track], randomText('unknown-release'), 'full-release')
+
+    expect(result).toMatchObject({ release: null, error: 'Lidarr could not find this release', errorKind: 'permanent' })
+  })
+
+  it('blocks a chosen release whose new artist shares a name with a different library artist', async () => {
+    const track = buildTrack(0)
+    const album = albumFor(track)
+    const namesake: LidarrArtist = { id: 7, artistName: album.artist.artistName, foreignArtistId: randomText('other-artist') }
+
+    const [result] = await resolveTracksAsRelease(
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]), listArtists: vi.fn().mockResolvedValue([namesake]) } },
+      [track],
+      album.foreignAlbumId,
+      'full-release',
+    )
+
+    expect(result.release?.blockedReason).toBe(
+      `Lidarr already has a different artist called "${namesake.artistName}"; adding another would block its imports`,
+    )
+  })
+
+  it('marks a chosen release Lidarr already holds in full as complete', async () => {
+    const track = buildTrack(0)
+    const album = albumFor(track, { id: 12, statistics: { trackCount: 4, trackFileCount: 4, percentOfTracks: 100 } })
+
+    const [result] = await resolveTracksAsRelease({ lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]) } }, [track], album.foreignAlbumId, 'single')
+
+    expect(result.release).toMatchObject({ inLidarr: true, complete: true })
+  })
+
+  it('marks a chosen release whose download waits for import', async () => {
+    const track = buildTrack(0)
+    const album = albumFor(track, { id: 13 })
+    const getQueue = vi.fn().mockResolvedValue([queueItemFor(13, 'importPending')])
+
+    const [result] = await resolveTracksAsRelease(
+      { lidarr: { lookupAlbums: vi.fn().mockResolvedValue([album]), getQueue } },
+      [track],
+      album.foreignAlbumId,
+      'full-release',
+    )
+
+    expect(result.release?.waitingForImport).toBe(true)
+  })
+
+  it('reports a Lidarr outage as a temporary failure', async () => {
+    const track = buildTrack(0)
+    const lookupAlbums = vi.fn().mockRejectedValue(new LidarrError('unreachable', 'Lidarr could not be reached'))
+
+    const [result] = await resolveTracksAsRelease({ lidarr: { lookupAlbums } }, [track], randomText('release'), 'full-release')
+
+    expect(result).toMatchObject({ release: null, error: 'Lidarr could not be reached', errorKind: 'temporary' })
+  })
+})
+

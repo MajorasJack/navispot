@@ -1,6 +1,7 @@
 import { readServerError, SyncRequestError } from '@/lib/self-hosted/sync-client';
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
 import type {
+  LidarrReleaseSummary,
   ListedWait,
   NeedsYouSummary,
   PlaylistTrackSummary,
@@ -14,6 +15,8 @@ export interface ResolveMissingBody {
   spotifyPlaylistId: string;
   positions: number[];
   mode: ReleaseMode;
+  /** The release the user chose for these songs; the server checks it exists in Lidarr before offering it. */
+  foreignAlbumId?: string;
 }
 
 export interface SubmitRequestsBody {
@@ -77,7 +80,7 @@ export const fetchPlaylistTracks = async (
  * Asks the server which Lidarr release each of the given playlist positions would be requested as.
  *
  * At most 20 positions per call. Results come back in the order of the positions; a
- * position with no release carries an `error`. Rejects with an error holding the server's message on a
+ * position with no release carries an `error`. With `foreignAlbumId` every position is resolved to that release. Rejects with an error holding the server's message on a
  * non-2xx answer.
  */
 export const resolveMissing = async (
@@ -86,6 +89,15 @@ export const resolveMissing = async (
   signal: AbortSignal,
 ): Promise<ResolvedTrack[]> =>
   (await requestLidarrApi<{ results: ResolvedTrack[] }>('/api/sync/resolve', postJson(body, signal), accessCode)).results;
+
+/**
+ * Searches Lidarr for releases by a free-text term, such as an artist and album name, for the user to pick one.
+ *
+ * Resolves with at most 20 releases. Rejects with an error holding the server's message on a non-2xx answer,
+ * such as 400 for a blank term or 502 when Lidarr fails.
+ */
+export const lookupReleases = async (term: string, accessCode: string, signal: AbortSignal): Promise<LidarrReleaseSummary[]> =>
+  (await requestLidarrApi<{ releases: LidarrReleaseSummary[] }>('/api/sync/lookup', postJson({ term }, signal), accessCode)).releases;
 
 /**
  * Asks the server to warm up the review of a synced playlist's missing songs: it starts reading Lidarr's

@@ -41,6 +41,8 @@ export interface LidarrArtist {
   id?: number
   artistName: string
   foreignArtistId: string
+  /** MusicBrainz's note telling the artist apart from others of the same name, such as "US hardcore band". */
+  disambiguation?: string
   metadataProfileId?: number
   monitored?: boolean
 }

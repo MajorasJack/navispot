@@ -288,6 +288,36 @@ export const prefetchIsrcLookup = (
   return async (isrc: string): Promise<MbReleaseGroup[]> => (await pendingGroups).get(normaliseIsrc(isrc)) ?? []
 }
 
+/** Shown for a song whose chosen release Lidarr's lookup does not know. */
+export const CHOSEN_RELEASE_NOT_FOUND_MESSAGE = 'Lidarr could not find this release'
+
+/**
+ * Resolves a song to the release the user chose, by MusicBrainz release group id, as found by Lidarr's
+ * `lidarr:<id>` lookup; a release Lidarr does not return is not accepted, and the song carries
+ * `CHOSEN_RELEASE_NOT_FOUND_MESSAGE` instead. Failures are reported as `resolveSong` reports them, and an
+ * abort from the caller's `signal` is rethrown. The release is reported as found by neither ISRC nor text.
+ */
+export const resolveChosenRelease = async (
+  song: SongToResolve,
+  foreignAlbumId: string,
+  { lidarr, signal }: Pick<ResolverDependencies, 'lidarr' | 'signal'>,
+): Promise<ResolveResult> => {
+  const unresolved = { key: song.key, release: null, foundBy: null, fellBackToAlbum: false }
+
+  try {
+    const album = (await lidarr.lookupAlbums(`lidarr:${foreignAlbumId}`, signal)).find(
+      (candidate) => candidate.foreignAlbumId === foreignAlbumId,
+    )
+
+    return album
+      ? { ...unresolved, release: toResolvedRelease({ album, fellBackToAlbum: false }) }
+      : { ...unresolved, ...permanent(CHOSEN_RELEASE_NOT_FOUND_MESSAGE) }
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return { ...unresolved, ...failureFor(error) }
+  }
+}
+
 /**
  * Resolves a song to a Lidarr release, trying its ISRC through MusicBrainz first, then Lidarr's
  * text search, and last a MusicBrainz recording search by artist and title when one is given.

@@ -6,8 +6,12 @@ export const MAX_RESOLVE_POSITIONS = 20
 export const MAX_REQUEST_ITEMS = 200
 
 export type ResolveBodyParseResult =
-  | { ok: true; spotifyPlaylistId: string; positions: number[]; mode: ReleaseMode }
+  | { ok: true; spotifyPlaylistId: string; positions: number[]; mode: ReleaseMode; foreignAlbumId?: string }
   | { ok: false; error: string }
+
+export type LookupBodyParseResult = { ok: true; term: string } | { ok: false; error: string }
+
+export const MAX_LOOKUP_TERM_LENGTH = 200
 
 export type RequestBodyParseResult =
   | { ok: true; spotifyPlaylistId: string; items: RequestItem[] }
@@ -78,13 +82,19 @@ const playlistIdProblem = (body: unknown): string | null => {
  *
  * Returns the playlist id, the positions with repeats dropped and the release mode, or the first problem
  * found as a message safe to return to the browser. At most `MAX_RESOLVE_POSITIONS` positions are allowed,
- * and the playlist id is at most 200 characters.
+ * and the playlist id is at most 200 characters. An optional `foreignAlbumId` (1 to 200 characters) names the
+ * release the user chose for the songs.
  */
 export const parseResolveBody = (body: unknown): ResolveBodyParseResult => {
   const playlistError = playlistIdProblem(body)
   if (playlistError !== null) return { ok: false, error: playlistError }
 
-  const { spotifyPlaylistId, positions, mode } = body as { spotifyPlaylistId: string; positions: unknown; mode: unknown }
+  const { spotifyPlaylistId, positions, mode, foreignAlbumId } = body as {
+    spotifyPlaylistId: string
+    positions: unknown
+    mode: unknown
+    foreignAlbumId?: unknown
+  }
 
   if (!isReleaseMode(mode)) return { ok: false, error: 'mode must be full-release or single' }
   if (!Array.isArray(positions) || !positions.every(isPosition)) {
@@ -94,7 +104,31 @@ export const parseResolveBody = (body: unknown): ResolveBodyParseResult => {
     return { ok: false, error: `Resolve at most ${MAX_RESOLVE_POSITIONS} songs at a time` }
   }
 
-  return { ok: true, spotifyPlaylistId, positions: [...new Set(positions)], mode }
+  if (foreignAlbumId !== undefined && !(isNonEmptyString(foreignAlbumId) && foreignAlbumId.length <= MAX_ID_LENGTH)) {
+    return { ok: false, error: `foreignAlbumId must be 1 to ${MAX_ID_LENGTH} characters` }
+  }
+
+  return {
+    ok: true,
+    spotifyPlaylistId,
+    positions: [...new Set(positions)],
+    mode,
+    ...(foreignAlbumId === undefined ? {} : { foreignAlbumId }),
+  }
+}
+
+/**
+ * Validates an untrusted body asking to search Lidarr for releases by a free-text term.
+ *
+ * Returns the term trimmed, or a message safe to return to the browser when it is missing, not text, blank
+ * or longer than `MAX_LOOKUP_TERM_LENGTH` characters once trimmed. Other fields are ignored.
+ */
+export const parseLookupBody = (body: unknown): LookupBodyParseResult => {
+  const term = isRecord(body) && typeof body.term === 'string' ? body.term.trim() : ''
+
+  return term !== '' && term.length <= MAX_LOOKUP_TERM_LENGTH
+    ? { ok: true, term }
+    : { ok: false, error: `term must be 1 to ${MAX_LOOKUP_TERM_LENGTH} characters` }
 }
 
 /**
