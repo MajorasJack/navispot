@@ -481,3 +481,34 @@ describe('cleanSearchTitle', () => {
     expect(cleanSearchTitle('Ruffneck - Flex')).toBe('Ruffneck - Flex')
   })
 })
+
+describe('artist qualifiers and punctuated titles', () => {
+  const irateAlbum = buildAlbum({
+    foreignAlbumId: 'irate-1134',
+    title: '11:34',
+    artist: { artistName: 'Irate', foreignArtistId: '2384603e-edc6-475e-b997-4570258d5931' } as LidarrAlbum['artist'],
+  })
+
+  it('treats "1134" and "11:34" as the same title', () => {
+    expect(normaliseTitle('1134')).toBe(normaliseTitle('11:34'))
+  })
+
+  it('picks the Lidarr album by the artist without the qualifier Spotify gives it', () => {
+    const result = pickLidarrAlbum([irateAlbum], buildSong({ artist: 'Irate (NYC)', album: '1134' }))
+
+    expect(result?.album.foreignAlbumId).toBe('irate-1134')
+  })
+
+  it('still ignores an album by the artist with a different title', () => {
+    const result = pickLidarrAlbum([{ ...irateAlbum, title: 'Something Else Entirely' }], buildSong({ artist: 'Irate (NYC)', album: '1134' }))
+
+    expect(result).toBeNull()
+  })
+
+  it('uses the ISRC fallback for a release credited to the artist without the qualifier', () => {
+    const group = buildGroup({ id: 'irate-group', title: '11:34', artistNames: ['Irate'] })
+
+    expect(pickIsrcFallbackGroup([group], buildSong({ artist: 'Irate (NYC)', album: 'Other Name' }))?.group.id).toBe('irate-group')
+  })
+})
+

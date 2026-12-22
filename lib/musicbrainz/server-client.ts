@@ -1,5 +1,5 @@
 import 'server-only'
-import { normalizeArtistName } from '@/lib/matching/fuzzy'
+import { normalizeArtistName, withoutArtistQualifier } from '@/lib/matching/fuzzy'
 import { cleanSearchTitle, normaliseTitle } from '@/lib/self-hosted/lidarr/release-selection'
 import { createTtlCache, type TtlCache } from '@/lib/support/ttl-cache'
 import { untilAborted } from '@/lib/support/until-aborted'
@@ -562,13 +562,17 @@ const isSameName = (candidate: string, target: string, normalise: (value: string
   return foldCase(candidate) !== '' && foldCase(candidate) === foldCase(target)
 }
 
+const isSameArtist = (name: string, artist: string): boolean =>
+  isSameName(name, artist, normalizeArtistName) ||
+  isSameName(withoutArtistQualifier(name), withoutArtistQualifier(artist), normalizeArtistName)
+
 const isRecordingOf = (recording: MbRecording, artist: string, title: string): boolean =>
-  isSameName(recording.title ?? '', title, normaliseTitle) &&
-  creditNames(recording).some((name) => isSameName(name, artist, normalizeArtistName))
+  isSameName(recording.title ?? '', title, normaliseTitle) && creditNames(recording).some((name) => isSameArtist(name, artist))
 
 /**
  * Searches MusicBrainz recordings by artist and title and returns the release groups of the
- * recordings that are by that artist and carry that title, comparing both after normalising.
+ * recordings that are by that artist and carry that title, comparing both after normalising; an artist
+ * name with a trailing qualifier such as "(NYC)" also matches the name without it.
  * The request shares the one-per-second rate queue and retries a 503 as `requestWithRetry` does, for
  * `options.retryBudgetMs`. A failure
  * rejects; a 404 gives an empty list, as does an empty artist or cleaned title, without a request.

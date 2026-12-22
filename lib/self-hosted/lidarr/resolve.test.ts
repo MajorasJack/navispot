@@ -672,3 +672,74 @@ describe('prefetchIsrcLookup with a caller signal', () => {
     expect(lookupMany.mock.calls[0][1]).toBe(signal)
   })
 })
+
+describe('resolveSong with a qualified artist name', () => {
+  const irateAlbum = buildAlbum({
+    foreignAlbumId: 'irate-1134',
+    title: '11:34',
+    artist: { artistName: 'Irate', foreignArtistId: '2384603e-edc6-475e-b997-4570258d5931' },
+  })
+  const unrelatedAlbums = Array.from({ length: 10 }, (_, index) =>
+    buildAlbum({ foreignAlbumId: `unrelated-${index}`, title: `Unrelated ${index}`, artist: { artistName: `Band ${index}`, foreignArtistId: `band-${index}` } }),
+  )
+  const irateSong = buildSong({ isrc: undefined, artist: 'Irate (NYC)', album: '1134', title: 'Burning Bridges' })
+
+  it('searches again without the qualifier and finds the release', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> =>
+      term === 'Irate 1134' ? [irateAlbum] : term === 'Irate (NYC) 1134' ? unrelatedAlbums : [],
+    )
+
+    const result = await resolveSong(irateSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
+
+    expect(result).toMatchObject({ foundBy: 'text', release: { foreignAlbumId: 'irate-1134', artistName: 'Irate' } })
+  })
+
+  it('searches with the full artist name first', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => (term === 'Irate 1134' ? [irateAlbum] : []))
+
+    await resolveSong(irateSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
+
+    expect(lookupAlbums.mock.calls[0][0]).toBe('Irate (NYC) 1134')
+  })
+
+  it('does not search again when the full artist name finds the release', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => (term === 'Irate (NYC) 1134' ? [irateAlbum] : []))
+
+    await resolveSong(irateSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
+
+    expect(lookupAlbums.mock.calls.map(([term]) => term)).toEqual(['Irate (NYC) 1134'])
+  })
+
+  it('accepts nothing from the search without the qualifier when the album does not match', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> =>
+      term.startsWith('Irate ') && !term.startsWith('Irate (') ? [{ ...irateAlbum, title: 'Something Else Entirely' }] : [],
+    )
+
+    const result = await resolveSong(irateSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
+
+    expect(result.release).toBeNull()
+  })
+
+  it('does not search again for an artist without a qualifier', async () => {
+    const lookupAlbums = vi.fn().mockResolvedValue([])
+
+    await resolveSong(buildSong({ isrc: undefined }), { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn() })
+
+    expect(lookupAlbums.mock.calls.map(([term]) => term)).toEqual(['Daft Punk Discovery', 'Discovery', 'Daft Punk One More Time'])
+  })
+
+  it('searches MusicBrainz recordings again without the qualifier', async () => {
+    const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => (term === 'lidarr:irate-1134' ? [irateAlbum] : []))
+    const searchRecordings = vi.fn(async (artist: string): Promise<MbReleaseGroup[]> =>
+      artist === 'Irate' ? [buildGroup({ id: 'irate-1134', title: '11:34' })] : [],
+    )
+
+    const result = await resolveSong(irateSong, { lidarr: buildLidarr(lookupAlbums), lookupIsrc: vi.fn(), searchRecordings })
+
+    expect({ artists: searchRecordings.mock.calls.map(([artist]) => artist), found: result.release?.foreignAlbumId }).toEqual({
+      artists: ['Irate (NYC)', 'Irate'],
+      found: 'irate-1134',
+    })
+  })
+})
+

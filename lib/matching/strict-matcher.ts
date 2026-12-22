@@ -4,7 +4,7 @@ import { NavidromeApiClient } from '@/lib/navidrome/client';
 import { NavidromeNativeSong } from '@/types/navidrome';
 import { convertNativeSongToNavidromeSong, describeMatchError } from './orchestrator';
 import { trackKey as getTrackKey } from '@/lib/spotify/track-identity';
-import { normalizeTitle as normalizeTitleFuzzy, normalizeArtistName as normalizeArtistNameFuzzy, hasVersionMismatch } from './fuzzy';
+import { normalizeTitle as normalizeTitleFuzzy, normalizeArtistName as normalizeArtistNameFuzzy, hasVersionMismatch, withoutArtistQualifier } from './fuzzy';
 
 export function normalizeString(str: string): string {
   return str
@@ -15,18 +15,27 @@ export function normalizeString(str: string): string {
     .replace(/^(the|a|an)\s+/, '');
 }
 
+/**
+ * Keeps the songs whose normalised title, and artist when one is given, equal the Spotify track's. When
+ * `normalizedArtistWithoutQualifier` is given, the Spotify artist without a trailing qualifier such as "(NYC)",
+ * a song whose own artist without one equals it matches too.
+ */
 export function filterStrictMatches(
   songs: NavidromeNativeSong[],
   normalizedArtist: string | null,
   normalizedTitle: string,
-  rawSpotifyTitle?: string
+  rawSpotifyTitle?: string,
+  normalizedArtistWithoutQualifier?: string | null
 ): NavidromeNativeSong[] {
   return songs.filter((song) => {
     const songTitle = normalizeTitleFuzzy(song.title);
     if (songTitle !== normalizedTitle) return false;
     if (normalizedArtist !== null) {
       const songArtist = normalizeArtistNameFuzzy(song.artist);
-      if (songArtist !== normalizedArtist) return false;
+      const isSameWithoutQualifier =
+        normalizedArtistWithoutQualifier != null &&
+        normalizeArtistNameFuzzy(withoutArtistQualifier(song.artist)) === normalizedArtistWithoutQualifier;
+      if (songArtist !== normalizedArtist && !isSameWithoutQualifier) return false;
     }
     if (rawSpotifyTitle && hasVersionMismatch(rawSpotifyTitle, song.title)) return false;
     return true;
@@ -44,6 +53,9 @@ export async function matchByStrict(
   const normalizedArtist = hasArtist
     ? normalizeArtistNameFuzzy(spotifyTrack.artists.map((a) => a.name).join(' '))
     : null;
+  const normalizedArtistWithoutQualifier = hasArtist
+    ? normalizeArtistNameFuzzy(spotifyTrack.artists.map((a) => withoutArtistQualifier(a.name)).join(' '))
+    : null;
   const normalizedTitle = normalizeTitleFuzzy(spotifyTrack.name);
 
   if (!normalizedTitle) {
@@ -58,7 +70,13 @@ export async function matchByStrict(
 
   try {
     const songs = candidates || await client.searchByTitle(spotifyTrack.name, 100, signal);
-    const matches = filterStrictMatches(songs, normalizedArtist, normalizedTitle, spotifyTrack.name);
+    const matches = filterStrictMatches(
+      songs,
+      normalizedArtist,
+      normalizedTitle,
+      spotifyTrack.name,
+      normalizedArtistWithoutQualifier === normalizedArtist ? null : normalizedArtistWithoutQualifier,
+    );
 
     if (matches.length === 0) {
       return {

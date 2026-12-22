@@ -295,6 +295,27 @@ describe('resolveTracks', () => {
       foreignArtistId: randomText('other-artist-id'),
     })
 
+    it('still blocks a release found without the artist qualifier when Lidarr has a different artist of that name', async () => {
+      const track = buildTrack(0, { artists: ['Irate (NYC)'], album: '1134' })
+      const album = albumFor(track, {
+        title: '11:34',
+        artist: { artistName: 'Irate', foreignArtistId: '2384603e-edc6-475e-b997-4570258d5931' },
+      })
+      const otherIrate: LidarrArtist = { id: Math.floor(Math.random() * 1000) + 1, artistName: 'Irate', foreignArtistId: randomText('other-irate') }
+      const lookupAlbums = vi.fn(async (term: string): Promise<LidarrAlbum[]> => (term === 'Irate 1134' ? [album] : []))
+
+      const [result] = await resolveTracks(
+        { lidarr: { lookupAlbums, listArtists: vi.fn().mockResolvedValue([otherIrate]) }, lookupIsrcs: vi.fn(), searchRecordings: noRecordings },
+        [track],
+        'full-release',
+      )
+
+      expect(result.release).toMatchObject({
+        foreignAlbumId: album.foreignAlbumId,
+        blockedReason: 'Lidarr already has a different artist called "Irate"; adding another would block its imports',
+      })
+    })
+
     it('marks a release as blocked when its new artist shares a name with a different library artist', async () => {
       const track = buildTrack(0)
       const album = albumFor(track)

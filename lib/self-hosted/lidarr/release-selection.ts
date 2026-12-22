@@ -5,6 +5,7 @@ import {
   normalizeAlbumName,
   normalizeArtistName,
   stripTitleSuffix,
+  withoutArtistQualifier,
 } from '@/lib/matching/fuzzy'
 import { isSameNameStrictly } from './strict-name'
 import type { LidarrAlbum, SongToResolve } from './types'
@@ -82,7 +83,16 @@ const scoreCandidates = <T>(
   }))
 
 const isSameArtist = (candidateArtist: string, songArtist: string): boolean =>
-  calculateSimilarity(normalizeArtistName(candidateArtist), normalizeArtistName(songArtist)) >= MINIMUM_SIMILARITY
+  calculateSimilarity(normalizeArtistName(candidateArtist), normalizeArtistName(songArtist)) >= MINIMUM_SIMILARITY ||
+  calculateSimilarity(
+    normalizeArtistName(withoutArtistQualifier(candidateArtist)),
+    normalizeArtistName(withoutArtistQualifier(songArtist)),
+  ) >= MINIMUM_SIMILARITY
+
+/** Compares two artist names strictly, also without a trailing qualifier such as "(NYC)" on either. */
+const isSameArtistStrictly = (candidateArtist: string, songArtist: string): boolean =>
+  isSameNameStrictly(candidateArtist, songArtist) ||
+  isSameNameStrictly(withoutArtistQualifier(candidateArtist), withoutArtistQualifier(songArtist))
 
 const compareDates = (first?: string, second?: string): number => {
   if (first === second) return 0
@@ -153,7 +163,8 @@ export const pickReleaseGroup = (
 
 /**
  * Picks the Lidarr album by the same rules as `pickReleaseGroup`, ignoring albums by other
- * artists and preferring albums already in the library.
+ * artists and preferring albums already in the library. An artist name is compared with and without a
+ * trailing qualifier such as "(NYC)", so "Irate (NYC)" on Spotify finds Lidarr's "Irate".
  */
 export const pickLidarrAlbum = (
   albums: LidarrAlbum[],
@@ -192,7 +203,8 @@ const earliestByRank = (groups: MbReleaseGroup[], ranks: Record<string, number>)
 /**
  * Picks a release group for an ISRC whose groups all failed the title rule of `pickReleaseGroup`. An ISRC
  * names the exact recording, so the artist's own release is trusted even when its title differs from the
- * song's album. Only groups credited to the song's artist (compared strictly) are considered, never a
+ * song's album. Only groups credited to the song's artist (compared strictly, with or without a trailing
+ * qualifier such as "(NYC)") are considered, never a
  * compilation, and DJ-mix, live, remix, mixtape or demo releases only when no studio release is left.
  * A full release prefers an album, then an EP, then a single; single mode prefers a single, then an EP,
  * and falls back to an album. Ties go to the earliest first release.
@@ -203,7 +215,7 @@ export const pickIsrcFallbackGroup = (
 ): { group: MbReleaseGroup; fellBackToAlbum: boolean } | null => {
   const candidates = groups.filter(
     (group) =>
-      (group.artistNames ?? []).some((name) => isSameNameStrictly(name, song.artist)) &&
+      (group.artistNames ?? []).some((name) => isSameArtistStrictly(name, song.artist)) &&
       !hasSecondaryType(group, (type) => type === 'compilation'),
   )
   const studio = candidates.filter((group) => !hasSecondaryType(group, (type) => NON_STUDIO_SECONDARY_TYPES.has(type)))

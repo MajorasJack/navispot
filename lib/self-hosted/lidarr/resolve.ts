@@ -1,4 +1,5 @@
 import 'server-only'
+import { withoutArtistQualifier } from '@/lib/matching/fuzzy'
 import { MusicBrainzError, normaliseIsrc, type MbReleaseGroup, type MusicBrainzRequestOptions } from '@/lib/musicbrainz/server-client'
 import {
   buildSearchTerms,
@@ -247,6 +248,30 @@ const findByText = async (song: SongToResolve, { lidarr, signal }: ResolverDepen
   return found || temporaryFailure === undefined ? { found } : { found, temporaryFailure }
 }
 
+/** The song with a trailing qualifier such as "(NYC)" removed from its artist, or null when it has none. */
+const withoutQualifiedArtist = (song: SongToResolve): SongToResolve | null => {
+  const artist = withoutArtistQualifier(song.artist)
+
+  return artist === song.artist.trim() ? null : { ...song, artist }
+}
+
+/**
+ * Runs a lookup stage for the song and, when it finds nothing and the song's artist ends in a qualifier such
+ * as "(NYC)", once more with the qualifier removed, as Lidarr and MusicBrainz know "Irate (NYC)" as "Irate".
+ * The second run applies the same release checks, so a release is only accepted when its title matches too.
+ */
+const withQualifierRetry = async <Outcome extends { found: Found | null }>(
+  song: SongToResolve,
+  stage: (stageSong: SongToResolve) => Promise<Outcome>,
+): Promise<Outcome> => {
+  const outcome = await stage(song)
+  const plainSong = withoutQualifiedArtist(song)
+  if (outcome.found || plainSong === null) return outcome
+
+  const retried = await stage(plainSong)
+  return retried.found ? retried : { ...outcome, ...retried, found: null }
+}
+
 /**
  * Starts one batched ISRC lookup for every song and returns a lookup that answers from it.
  * When the batch fails, every lookup rejects, so each song falls back to text search.
@@ -266,7 +291,8 @@ export const prefetchIsrcLookup = (
 /**
  * Resolves a song to a Lidarr release, trying its ISRC through MusicBrainz first, then Lidarr's
  * text search, and last a MusicBrainz recording search by artist and title when one is given.
- * A match from either text stage is reported as found by `text`. Failures are returned as
+ * When the text search or the recording search finds nothing for an artist with a trailing qualifier such as
+ * "(NYC)", it is tried once more without it. A match from either text stage is reported as found by `text`. Failures are returned as
  * `error` on the result rather than thrown, with an `errorKind` telling a busy or unreachable
  * service (`temporary`) from one that will not change on a retry (`permanent`). An ISRC lookup or
  * a Lidarr text search that failed temporarily does not stop the later stages, but when they find
@@ -281,8 +307,13 @@ export const resolveSong = async (
 
   try {
     const { found: isrcMatch, temporaryFailure: isrcFailure } = await findByIsrc(song, dependencies)
-    const text = isrcMatch ? { found: null } : await findByText(song, dependencies)
-    const found = isrcMatch ?? text.found ?? (await findByRecording(song, dependencies))
+    const text: StageOutcome = isrcMatch
+      ? { found: null }
+      : await withQualifierRetry(song, (stageSong) => findByText(stageSong, dependencies))
+    const found =
+      isrcMatch ??
+      text.found ??
+      (await withQualifierRetry(song, async (stageSong) => ({ found: await findByRecording(stageSong, dependencies) }))).found
 
     if (found) {
       return {

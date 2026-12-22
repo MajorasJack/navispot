@@ -132,3 +132,28 @@ describe('version mismatch detection', () => {
     expect(result[0].id).toBe('s8');
   });
 });
+
+describe('artist qualifiers', () => {
+  const irateSong: NavidromeNativeSong = {
+    id: 's-irate',
+    title: 'Burning Bridges',
+    artist: 'Irate',
+    artistId: 'a-irate',
+    album: '11:34',
+    albumId: 'al-irate',
+    duration: 154,
+  };
+
+  it('matches a song tagged without the qualifier when given the artist without it', () => {
+    const result = filterStrictMatches([irateSong], 'irate nyc', 'burning bridges', undefined, 'irate');
+
+    expect(result.map((song) => song.id)).toEqual(['s-irate']);
+  });
+
+  it('does not match a different artist when given the artist without its qualifier', () => {
+    const result = filterStrictMatches([{ ...irateSong, artist: 'Other Band' }], 'irate nyc', 'burning bridges', undefined, 'irate');
+
+    expect(result).toEqual([]);
+  });
+});
+

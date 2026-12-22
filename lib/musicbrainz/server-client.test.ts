@@ -1096,6 +1096,18 @@ describe('musicbrainz server client', () => {
       })
     })
 
+    it('accepts a recording credited to the artist without the qualifier searched for', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          recordings: [recording('Burning Bridges', artistCredit('Irate'), [release({ id: 'group-1134', title: '11:34', 'primary-type': 'Album' })])],
+        }),
+      )
+
+      const groups = await client.searchReleaseGroupsByRecording('Irate (NYC)', 'Burning Bridges')
+
+      expect(groups.map(({ id }) => id)).toEqual(['group-1134'])
+    })
+
     it('maps the release groups of matching recordings', async () => {
       fetchMock.mockResolvedValue(
         jsonResponse({
