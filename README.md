@@ -155,7 +155,7 @@ Self-hosted mode lets the NaviSpot server talk to your Navidrome, and optionally
 NAVIDROME_URL=http://navidrome:4533
 NAVIDROME_USERNAME=your-admin-user
 NAVIDROME_PASSWORD=your-password
-NAVISPOT_ACCESS_CODE=at-least-12-characters
+NAVISPOT_ACCESS_CODE=your-access-code   # at least 12 characters
 # NAVISPOT_DATA_DIR=./data   # optional, defaults to ./data
 # LIDARR_URL=http://lidarr:8686   # optional, needs both Lidarr variables
 # LIDARR_API_KEY=
