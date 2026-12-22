@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
 import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
 import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
-import { useNeedsYou } from "@/components/SelfHosted/useNeedsYou"
+import { useNeedsYou, type CodeRefusal } from "@/components/SelfHosted/useNeedsYou"
 import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
 import { warmReview } from "@/lib/self-hosted/lidarr-client"
 
@@ -42,6 +42,11 @@ const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: strin
   serverSync.status?.enabled === true
     ? { harmonyUrl: serverSync.status.harmonyUrl ?? null, lidarrUrl: serverSync.status.lidarrUrl ?? null }
     : { harmonyUrl: null, lidarrUrl: null }
+
+const CODE_REFUSAL_MESSAGES: Record<CodeRefusal, string> = {
+  refused: "The server no longer accepts your access code. Enter it again in Settings → Self-hosted.",
+  locked: "Too many wrong access codes were tried. Enter the right code in Settings → Self-hosted.",
+}
 
 /** How long after warming up a playlist's review the panel waits before warming it up again. */
 const REVIEW_WARM_INTERVAL_MS = 2 * 60 * 1000
@@ -257,6 +262,14 @@ export function SelectedPlaylistsPanel({
           </tbody>
         </table>
       </div>
+      {needsYou.codeRefusal !== null && (
+        <p
+          role="alert"
+          className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          {CODE_REFUSAL_MESSAGES[needsYou.codeRefusal]}
+        </p>
+      )}
       {serverSync && (
         <NeedsYouList
           waits={needsYou.waits}

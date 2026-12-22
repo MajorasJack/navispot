@@ -392,4 +392,32 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
       expect({ button: screen.queryByRole('button', { name: /missing songs? in Lidarr/ }), warms: warmCalls() }).toEqual({ button: null, warms: [] });
     });
   });
+
+  it('says when the server no longer accepts the access code', async () => {
+    fetchMock.mockImplementation(async (url: string): Promise<Response> =>
+      url === '/api/sync/attention'
+        ? new Response(JSON.stringify({ error: 'Access code required' }), { status: 401 })
+        : new Response(JSON.stringify({ playlists: [] }), { status: 200 }),
+    );
+
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'The server no longer accepts your access code. Enter it again in Settings → Self-hosted.',
+    );
+  });
+
+  it('says when the access code is locked out after too many wrong attempts', async () => {
+    fetchMock.mockImplementation(async (url: string): Promise<Response> =>
+      url === '/api/sync/attention'
+        ? new Response(JSON.stringify({ error: 'Too many attempts; try again later' }), { status: 429 })
+        : new Response(JSON.stringify({ playlists: [] }), { status: 200 }),
+    );
+
+    renderPanel([exportedRow()], selfHosted(authorisedLidarr));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Too many wrong access codes were tried. Enter the right code in Settings → Self-hosted.',
+    );
+  });
 });

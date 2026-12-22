@@ -54,10 +54,11 @@ const clientKey = (request: Request, trustProxy: boolean): string =>
 /**
  * Checks the request's access code against the configured code, limiting failed attempts per client.
  *
- * Returns `locked` while the client has too many recent failures, without checking the code. Otherwise a
- * missing code returns `invalid`, a wrong code counts as a failure and returns `invalid`, and a right code
- * clears the client's failures and returns `valid`. A missing code is not counted, so pages that ask before
- * the user has entered a code do not lock the client out. Clients are told apart only behind a trusted proxy.
+ * The code is always compared, in constant time. A right code is accepted even while the client is locked and
+ * clears its failures, so the owner is never shut out by someone else's guesses (without a trusted proxy every
+ * client shares one key). A missing code returns `invalid` and is not counted, so pages that ask before the user
+ * has entered a code do not lock the client out. A wrong code returns `locked` while the client has too many
+ * recent failures, otherwise it counts as a failure and returns `invalid`.
  */
 export const verifyAccessCode = (
   request: Request,
@@ -66,16 +67,16 @@ export const verifyAccessCode = (
   const limiter = accessCodeLimiter();
   const key = clientKey(request, trustProxy);
 
-  if (limiter.isLocked(key)) return 'locked';
   if (!request.headers.has(ACCESS_CODE_HEADER)) return 'invalid';
 
-  if (!hasValidAccessCode(request, accessCode)) {
-    limiter.recordFailure(key);
-    return 'invalid';
+  if (hasValidAccessCode(request, accessCode)) {
+    limiter.reset(key);
+    return 'valid';
   }
 
-  limiter.reset(key);
-  return 'valid';
+  if (limiter.isLocked(key)) return 'locked';
+  limiter.recordFailure(key);
+  return 'invalid';
 };
 
 const tooManyAttempts = (request: Request, trustProxy: boolean): Response =>
@@ -92,9 +93,9 @@ const tooManyAttempts = (request: Request, trustProxy: boolean): Response =>
 /**
  * Authorises a request to a self-hosted route that needs the store.
  *
- * Answers 404 when self-hosted mode is not running, 429 with `Retry-After` while the client is locked out
- * after too many wrong access codes, 401 when the access code is missing or wrong, and 503 when the store
- * could not be opened. Otherwise returns the runtime and its database. The runtime module is loaded only
+ * Answers 404 when self-hosted mode is not running, 429 with `Retry-After` for a wrong access code while the
+ * client is locked out after too many wrong codes, 401 when the access code is missing or wrong, and 503
+ * when the store could not be opened. Otherwise returns the runtime and its database. The runtime module is loaded only
  * when this runs, so importing a route does not open the store.
  */
 export const authoriseSelfHostedRequest = async (request: Request): Promise<AuthorisedSelfHosted | Response> => {

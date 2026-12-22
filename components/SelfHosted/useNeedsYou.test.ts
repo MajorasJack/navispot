@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { NEEDS_YOU_POLL_MS, useNeedsYou } from './useNeedsYou';
 import { fetchNeedsYou } from '@/lib/self-hosted/lidarr-client';
+import { SyncRequestError } from '@/lib/self-hosted/sync-client';
 import type { AttentionRequest, ListedWait, NeedsYouSummary } from '@/lib/self-hosted/sync/types';
 
 vi.mock('@/lib/self-hosted/lidarr-client', () => ({ fetchNeedsYou: vi.fn() }));
@@ -148,5 +149,80 @@ describe('useNeedsYou', () => {
     });
 
     expect(result.current.requests).toEqual(summary.requests);
+  });
+
+  it('reports no refusal while the code is accepted', async () => {
+    fetchNeedsYouMock.mockResolvedValue(summaryOf([], []));
+
+    const { result } = renderHook(() => useNeedsYou(true, accessCode));
+
+    await waitFor(() => expect(fetchNeedsYouMock).toHaveBeenCalledTimes(1));
+    expect(result.current.codeRefusal).toBeNull();
+  });
+
+  it('reports a refused code when the server answers 401', async () => {
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(randomText('error'), 401));
+
+    const { result } = renderHook(() => useNeedsYou(true, accessCode));
+
+    await waitFor(() => expect(result.current.codeRefusal).toBe('refused'));
+  });
+
+  it('reports a locked code when the server answers 429', async () => {
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(randomText('error'), 429));
+
+    const { result } = renderHook(() => useNeedsYou(true, accessCode));
+
+    await waitFor(() => expect(result.current.codeRefusal).toBe('locked'));
+  });
+
+  it('stops polling once the code is refused', async () => {
+    vi.useFakeTimers();
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(randomText('error'), 401));
+    renderHook(() => useNeedsYou(true, accessCode));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NEEDS_YOU_POLL_MS * 3);
+    });
+
+    expect(fetchNeedsYouMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a refused code on refresh', async () => {
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(randomText('error'), 401));
+    const { result } = renderHook(() => useNeedsYou(true, accessCode));
+    await waitFor(() => expect(result.current.codeRefusal).toBe('refused'));
+
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    expect(fetchNeedsYouMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads again with a new access code after a refusal', async () => {
+    const summary = summaryOf([], [buildRequest([randomText('playlist')])]);
+    fetchNeedsYouMock.mockRejectedValueOnce(new SyncRequestError(randomText('error'), 401)).mockResolvedValue(summary);
+    const { result, rerender } = renderHook(({ code }) => useNeedsYou(true, code), { initialProps: { code: accessCode } });
+    await waitFor(() => expect(result.current.codeRefusal).toBe('refused'));
+
+    rerender({ code: randomText('code') });
+
+    await waitFor(() => expect(result.current.requests).toEqual(summary.requests));
+    expect(result.current.codeRefusal).toBeNull();
+  });
+
+  it('keeps polling after a failure that is not about the code', async () => {
+    vi.useFakeTimers();
+    fetchNeedsYouMock.mockRejectedValue(new SyncRequestError(randomText('error'), 502));
+    renderHook(() => useNeedsYou(true, accessCode));
+    await act(async () => {});
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NEEDS_YOU_POLL_MS);
+    });
+
+    expect(fetchNeedsYouMock).toHaveBeenCalledTimes(2);
   });
 });

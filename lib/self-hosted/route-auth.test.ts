@@ -134,16 +134,14 @@ describe('authoriseSelfHostedRequest', () => {
     expect(response.status).toBe(429);
   });
 
-  it('does not let a spoofed first X-Forwarded-For entry reset a lockout', async () => {
-    const runtime = buildRuntime();
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+  it('does not let a spoofed first X-Forwarded-For entry escape a lockout', async () => {
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
     const clientAddress = randomText('client');
     await failRepeatedly(clientAddress, 10);
 
-    await authoriseSelfHostedRequest(forwardedRequest(runtime.config.accessCode, randomText('spoofed')));
     const response = asResponse(
       await authoriseSelfHostedRequest(
-        forwardedRequest(runtime.config.accessCode, `${randomText('spoofed')}, ${clientAddress}`),
+        forwardedRequest(randomText('wrong-code'), `${randomText('spoofed')}, ${clientAddress}`),
       ),
     );
 
@@ -157,10 +155,33 @@ describe('authoriseSelfHostedRequest', () => {
     await failRepeatedly(randomText('client'), 10);
 
     const response = asResponse(
-      await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, randomText('client'))),
+      await authoriseSelfHostedRequest(syncRequest(randomText('wrong-code'), randomText('client'))),
     );
 
     expect(response.status).toBe(429);
+  });
+
+  it('accepts the right code while the shared client key is locked', async () => {
+    const trustedRuntime = buildRuntime();
+    const runtime = buildRuntime({ config: { ...trustedRuntime.config, trustProxy: false } });
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    await failRepeatedly(randomText('client'), 10);
+
+    const result = await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, randomText('client')));
+
+    expect(result).toEqual({ runtime, database: fakeDatabase });
+  });
+
+  it('clears the lockout when the right code is accepted', async () => {
+    const runtime = buildRuntime();
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    const clientAddress = randomText('client');
+    await failRepeatedly(clientAddress, 10);
+    await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, clientAddress));
+
+    const response = asResponse(await authoriseSelfHostedRequest(syncRequest(randomText('wrong-code'), clientAddress)));
+
+    expect(response.status).toBe(401);
   });
 
   it('keys clients by X-Real-IP when a trusted proxy sends no X-Forwarded-For', async () => {
@@ -178,7 +199,7 @@ describe('authoriseSelfHostedRequest', () => {
     const response = asResponse(
       await authoriseSelfHostedRequest(
         new Request('http://localhost/api/self-hosted/sync', {
-          headers: { [ACCESS_CODE_HEADER]: runtime.config.accessCode, 'x-real-ip': realIp },
+          headers: { [ACCESS_CODE_HEADER]: randomText('wrong-code'), 'x-real-ip': realIp },
         }),
       ),
     );
@@ -188,21 +209,22 @@ describe('authoriseSelfHostedRequest', () => {
     expect(otherClient).toEqual({ runtime, database: fakeDatabase });
   });
 
-  it('keeps refusing a right code after lockout until the window passes', async () => {
+  it('keeps refusing wrong codes after lockout until the window passes', async () => {
     vi.useFakeTimers();
-    const runtime = buildRuntime();
-    vi.mocked(getSelfHostedRuntime).mockReturnValue(runtime);
+    vi.mocked(getSelfHostedRuntime).mockReturnValue(buildRuntime());
     const clientAddress = randomText('client');
     await failRepeatedly(clientAddress, 10);
 
     const lockedResponse = asResponse(
-      await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, clientAddress)),
+      await authoriseSelfHostedRequest(syncRequest(randomText('wrong-code'), clientAddress)),
     );
     vi.advanceTimersByTime(ACCESS_CODE_WINDOW_MS);
-    const unlockedResult = await authoriseSelfHostedRequest(syncRequest(runtime.config.accessCode, clientAddress));
+    const unlockedResponse = asResponse(
+      await authoriseSelfHostedRequest(syncRequest(randomText('wrong-code'), clientAddress)),
+    );
 
     expect(lockedResponse.status).toBe(429);
-    expect(unlockedResult).toEqual({ runtime, database: fakeDatabase });
+    expect(unlockedResponse.status).toBe(401);
   });
 
   it('returns 503 with the store error when the store is unavailable', async () => {
