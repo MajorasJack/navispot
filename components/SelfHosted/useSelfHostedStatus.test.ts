@@ -126,4 +126,55 @@ describe('useSelfHostedStatus', () => {
 
     expect(result.current.status).toEqual({ enabled: true });
   });
+
+  it('gives every open status the access code saved by one of them', async () => {
+    const { result: settings } = renderHook(() => useSelfHostedStatus(true));
+    const { result: dashboard } = renderHook(() => useSelfHostedStatus(true));
+    await waitFor(() => expect(dashboard.current.status).not.toBeNull());
+    fetchMock.mockClear();
+
+    act(() => settings.current.saveAccessCode('shared-access-code'));
+
+    await waitFor(() => expect(dashboard.current.accessCode).toBe('shared-access-code'));
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers['X-NaviSpot-Access-Code'])).toEqual([
+      'shared-access-code',
+      'shared-access-code',
+    ]);
+  });
+
+  it('updates the status shown elsewhere once the saved code is accepted', async () => {
+    const { result: settings } = renderHook(() => useSelfHostedStatus(true));
+    const { result: dashboard } = renderHook(() => useSelfHostedStatus(true));
+    await waitFor(() => expect(dashboard.current.status).toEqual({ enabled: true }));
+    fetchMock.mockImplementation(async () => jsonResponse({ enabled: true, checks: {} }));
+
+    act(() => settings.current.saveAccessCode('accepted-access-code'));
+
+    await waitFor(() => expect(dashboard.current.status).toEqual({ enabled: true, checks: {} }));
+  });
+
+  it('takes an inactive status to the saved code without fetching', async () => {
+    const { result: settings } = renderHook(() => useSelfHostedStatus(true));
+    const { result: closed } = renderHook(() => useSelfHostedStatus(false));
+    await waitFor(() => expect(settings.current.status).not.toBeNull());
+    fetchMock.mockClear();
+
+    act(() => settings.current.saveAccessCode('quiet-access-code'));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(closed.current.accessCode).toBe('quiet-access-code');
+  });
+
+  it('follows an access code saved in another tab', async () => {
+    const { result } = renderHook(() => useSelfHostedStatus(true));
+    await waitFor(() => expect(result.current.status).not.toBeNull());
+    fetchMock.mockClear();
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: ACCESS_CODE_STORAGE_KEY, newValue: 'other-tab-code' }));
+    });
+
+    await waitFor(() => expect(result.current.accessCode).toBe('other-tab-code'));
+    expect(fetchMock.mock.calls[0][1].headers['X-NaviSpot-Access-Code']).toBe('other-tab-code');
+  });
 });

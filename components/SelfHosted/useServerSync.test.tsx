@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
   SERVER_SYNC_POLL_MS,
@@ -11,7 +11,7 @@ import {
   type ServerExportOptions,
 } from './useServerSync';
 import { loadPlaylistExportData, type PlaylistExportData } from '@/lib/export/track-export-cache';
-import { ACCESS_CODE_STORAGE_KEY } from './useSelfHostedStatus';
+import { ACCESS_CODE_STORAGE_KEY, useSelfHostedStatus } from './useSelfHostedStatus';
 import type { SelectedPlaylist } from '@/components/Dashboard/SelectedPlaylistsPanel';
 import type { SyncedPlaylistSummary } from '@/lib/self-hosted/sync/types';
 import type { SpotifyTrack } from '@/types/spotify';
@@ -111,6 +111,27 @@ describe('useServerSync', () => {
 
     await waitFor(() => expect(result.current.status).toEqual({ enabled: true }));
     expect(result.current.isAvailable).toBe(false);
+  });
+
+  it('becomes available with a code saved in Settings without a reload', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) =>
+        jsonResponse(
+          (init.headers as Record<string, string>)['X-NaviSpot-Access-Code'] === 'settings-code-123'
+            ? { enabled: true, checks: healthyChecks }
+            : { enabled: true },
+        ),
+      ),
+    );
+    const { result: dashboard } = renderHook(() => useServerSync());
+    const { result: settings } = renderHook(() => useSelfHostedStatus(true));
+    await waitFor(() => expect(dashboard.current.status).toEqual({ enabled: true }));
+
+    act(() => settings.current.saveAccessCode('settings-code-123'));
+
+    await waitFor(() => expect(dashboard.current.isAvailable).toBe(true));
+    expect(dashboard.current.accessCode).toBe('settings-code-123');
   });
 });
 

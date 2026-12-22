@@ -7,6 +7,11 @@ export const ACCESS_CODE_STORAGE_KEY = "navispot-access-code"
 
 const STATUS_ENDPOINT = "/api/self-hosted/status"
 
+const ACCESS_CODE_SAVED_EVENT = "navispot-access-code-saved"
+
+/** Tells every mounted status in this tab that a new access code was saved. */
+const accessCodeEvents = new EventTarget()
+
 /** Reads the access code saved in this browser, or an empty string when there is none. */
 export const readStoredAccessCode = (): string => {
   if (typeof window === "undefined") return ""
@@ -45,7 +50,8 @@ export interface SelfHostedStatusState {
  *
  * Nothing is fetched while `isActive` is false. The status is fetched each time `isActive`
  * becomes true, and again when the code changes or `refresh` is called. A failed request keeps
- * the last known status.
+ * the last known status. A code saved through any mounted status, in this tab or another, is taken
+ * up by every one of them at once, so the dashboard follows a code entered in Settings without a reload.
  */
 export const useSelfHostedStatus = (isActive: boolean): SelfHostedStatusState => {
   const [status, setStatus] = useState<SelfHostedStatus | null>(null)
@@ -71,13 +77,29 @@ export const useSelfHostedStatus = (isActive: boolean): SelfHostedStatusState =>
     return () => abortController.abort()
   }, [isActive, accessCode, refreshCount])
 
+  useEffect(() => {
+    const applyCode = (code: string): void => {
+      setAccessCode(code)
+      setIsLoading(true)
+      setRefreshCount((count) => count + 1)
+    }
+    const onSaved = (event: Event): void => applyCode((event as CustomEvent<string>).detail)
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === ACCESS_CODE_STORAGE_KEY) applyCode(event.newValue ?? "")
+    }
+    accessCodeEvents.addEventListener(ACCESS_CODE_SAVED_EVENT, onSaved)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      accessCodeEvents.removeEventListener(ACCESS_CODE_SAVED_EVENT, onSaved)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [])
+
   const saveAccessCode = useCallback((code: string): void => {
     try {
       window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, code)
     } catch {}
-    setAccessCode(code)
-    setIsLoading(true)
-    setRefreshCount((count) => count + 1)
+    accessCodeEvents.dispatchEvent(new CustomEvent<string>(ACCESS_CODE_SAVED_EVENT, { detail: code }))
   }, [])
 
   const refresh = useCallback((): void => {
