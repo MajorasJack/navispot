@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  accessCodeLockedMessage,
   fetchSyncedPlaylists,
   isAuthFailure,
   isReconciled,
   submitPlaylistSnapshot,
+  SyncRequestError,
   toSnapshotTrack,
 } from './sync-client';
 import type { PlaylistSnapshot, SyncedPlaylistSummary } from './sync/types';
@@ -111,12 +113,35 @@ describe('sync API requests', () => {
     expect(submitted).toEqual(summary());
   });
 
-  it('rejects with the server error when the access code is refused', async () => {
+  it('says the code is no longer accepted and points to Settings when the server answers 401', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: 'Access code required' }, 401));
 
-    await expect(
-      submitPlaylistSnapshot(snapshot, '', new AbortController().signal),
-    ).rejects.toThrow('Access code required');
+    await expect(submitPlaylistSnapshot(snapshot, '', new AbortController().signal)).rejects.toThrow(
+      'The server no longer accepts your access code. Enter it again in Settings → Self-hosted.',
+    );
+  });
+
+  it('says how many minutes the lockout lasts from Retry-After when the server answers 429', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: 'Too many attempts; try again later' }), { status: 429, headers: { 'Retry-After': '701' } }));
+
+    const failure = await submitPlaylistSnapshot(snapshot, 'access-code-1', new AbortController().signal).catch((error: unknown) => error);
+
+    expect({ message: (failure as SyncRequestError).message, retryAfterSeconds: (failure as SyncRequestError).retryAfterSeconds }).toEqual({
+      message: 'Too many wrong access codes. Try again in 12 minutes.',
+      retryAfterSeconds: 701,
+    });
+  });
+
+  it('says to try again later when a 429 has no Retry-After', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: 'Too many attempts; try again later' }, 429));
+
+    await expect(submitPlaylistSnapshot(snapshot, 'access-code-1', new AbortController().signal)).rejects.toThrow(
+      'Too many wrong access codes. Try again later.',
+    );
+  });
+
+  it('uses the singular for a lockout of under a minute', () => {
+    expect(accessCodeLockedMessage(30)).toBe('Too many wrong access codes. Try again in 1 minute.');
   });
 
   it('marks a refused access code as an auth failure', async () => {

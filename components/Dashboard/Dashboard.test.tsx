@@ -333,7 +333,7 @@ describe('Dashboard export in self-hosted mode', () => {
     startExport(['Select Liked Songs', 'Select Road Trip']);
     await waitFor(() => expect(exportFavoritesMock).toHaveBeenCalledTimes(1));
 
-    expect(toastMock.showError).toHaveBeenCalledWith('Access code required');
+    expect(toastMock.showError).toHaveBeenCalledWith('The server no longer accepts your access code. Enter it again in Settings → Self-hosted.');
     expect(exportPlaylistMock).not.toHaveBeenCalled();
   });
 });

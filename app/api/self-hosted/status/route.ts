@@ -41,9 +41,8 @@ const runChecks = async (selfHostedRuntime: SelfHostedRuntime): Promise<SelfHost
  * (never the Lidarr API key).
  *
  * Always answers 200: `{ enabled: false, problem? }` when the mode is off or was configured but
- * not started by the server, `{ enabled: true }` when the access code is missing or wrong (a right code is
- * accepted even while the client is locked out after too many wrong ones), and `{ enabled: true, checks }`
- * otherwise.
+ * not started by the server, `{ enabled: true }` when the access code is missing or wrong or the client
+ * is locked out after too many wrong codes, and `{ enabled: true, checks }` otherwise.
  */
 export const GET = async (request: Request): Promise<Response> => {
   const { getSelfHostedRuntime } = await import('@/lib/self-hosted/runtime');

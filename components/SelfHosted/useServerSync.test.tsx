@@ -468,7 +468,7 @@ describe('exportPlaylistsThroughServer', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(toast.showError).toHaveBeenCalledTimes(1);
-    expect(toast.showError).toHaveBeenCalledWith('Access code required');
+    expect(toast.showError).toHaveBeenCalledWith('The server no longer accepts your access code. Enter it again in Settings → Self-hosted.');
     expect(isClean).toBe(false);
   });
 
@@ -570,7 +570,7 @@ describe('exportPlaylistsThroughServer', () => {
 
       expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'GET')).toHaveLength(1);
       expect(toast.showError).toHaveBeenCalledTimes(1);
-      expect(toast.showError).toHaveBeenCalledWith('Access code required');
+      expect(toast.showError).toHaveBeenCalledWith('The server no longer accepts your access code. Enter it again in Settings → Self-hosted.');
       expect(isClean).toBe(false);
     });
 

@@ -11,13 +11,49 @@ export const SERVER_SYNC_POLL_MS = 2_000;
 /** How long the browser waits for one playlist before leaving it to finish in the background. */
 export const SERVER_SYNC_WAIT_LIMIT_MS = 10 * 60_000;
 
-/** A non-2xx answer from the sync API, carrying the server's error message and the HTTP status. */
+/**
+ * A non-2xx answer from the sync API, carrying the error message, the HTTP status and, for a 429, how many
+ * seconds the server said to wait (`Retry-After`), or null.
+ */
 export class SyncRequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly retryAfterSeconds: number | null = null) {
     super(message);
     this.name = 'SyncRequestError';
   }
 }
+
+/** Shown when the server refuses the access code (401). */
+export const ACCESS_CODE_REFUSED_MESSAGE =
+  'The server no longer accepts your access code. Enter it again in Settings → Self-hosted.';
+
+/**
+ * Says the server has stopped checking access codes after too many wrong ones (429), and for how long when
+ * the server said: "Too many wrong access codes. Try again in 12 minutes."
+ */
+export const accessCodeLockedMessage = (retryAfterSeconds: number | null): string => {
+  if (retryAfterSeconds === null) return 'Too many wrong access codes. Try again later.';
+  const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+  return `Too many wrong access codes. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
+};
+
+const readRetryAfterSeconds = (response: Response): number | null => {
+  const header = response.headers.get('Retry-After')?.trim() ?? '';
+  return /^\d+$/.test(header) ? Number(header) : null;
+};
+
+/**
+ * Turns a non-2xx sync API answer into a `SyncRequestError`. A refused access code (401) and a locked-out one
+ * (429) get a message the user can act on, the 429 saying how long to wait from `Retry-After`; any other
+ * status keeps the server's own message.
+ */
+export const toSyncRequestError = async (response: Response): Promise<SyncRequestError> => {
+  if (response.status === 401) return new SyncRequestError(ACCESS_CODE_REFUSED_MESSAGE, 401);
+  if (response.status === 429) {
+    const retryAfterSeconds = readRetryAfterSeconds(response);
+    return new SyncRequestError(accessCodeLockedMessage(retryAfterSeconds), 429, retryAfterSeconds);
+  }
+  return new SyncRequestError(await readServerError(response), response.status);
+};
 
 /** Reports whether a sync API failure means the access code was refused or rate-limited. */
 export const isAuthFailure = (error: unknown): boolean =>
@@ -38,7 +74,7 @@ const requestSyncApi = async <T>(init: RequestInit, accessCode: string): Promise
     headers: { ...(init.headers as Record<string, string>), [ACCESS_CODE_HEADER]: accessCode },
     cache: 'no-store',
   });
-  if (!response.ok) throw new SyncRequestError(await readServerError(response), response.status);
+  if (!response.ok) throw await toSyncRequestError(response);
   return (await response.json()) as T;
 };
 

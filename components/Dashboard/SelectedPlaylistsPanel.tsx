@@ -4,9 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { LidarrReviewDialog } from "@/components/SelfHosted/LidarrReviewDialog"
 import { NeedsYouList } from "@/components/SelfHosted/NeedsYouList"
 import { countOf, useSyncedNotFoundCounts } from "@/components/SelfHosted/useLidarrReview"
-import { useNeedsYou, type CodeRefusal } from "@/components/SelfHosted/useNeedsYou"
+import { useNeedsYou } from "@/components/SelfHosted/useNeedsYou"
 import type { ServerSyncAvailability } from "@/components/SelfHosted/useServerSync"
 import { warmReview } from "@/lib/self-hosted/lidarr-client"
+import { isAuthFailure } from "@/lib/self-hosted/sync-client"
 
 export interface SelectedPlaylist {
   id: string
@@ -43,11 +44,6 @@ const selfHostedUrls = (serverSync: ServerSyncAvailability): { harmonyUrl: strin
     ? { harmonyUrl: serverSync.status.harmonyUrl ?? null, lidarrUrl: serverSync.status.lidarrUrl ?? null }
     : { harmonyUrl: null, lidarrUrl: null }
 
-const CODE_REFUSAL_MESSAGES: Record<CodeRefusal, string> = {
-  refused: "The server no longer accepts your access code. Enter it again in Settings → Self-hosted.",
-  locked: "Too many wrong access codes were tried. Enter the right code in Settings → Self-hosted.",
-}
-
 /** How long after warming up a playlist's review the panel waits before warming it up again. */
 const REVIEW_WARM_INTERVAL_MS = 2 * 60 * 1000
 
@@ -83,12 +79,16 @@ export function SelectedPlaylistsPanel({
   const needsYou = useNeedsYou(isLidarrAuthorised(serverSync), serverSync?.accessCode ?? "")
   const [requestedSongCounts, setRequestedSongCounts] = useState<ReadonlyMap<string, number>>(new Map())
   const lastWarmedAtRef = useRef<Map<string, number>>(new Map())
+  const refusedWarmCodeRef = useRef<string | null>(null)
   const warmUpReview = (spotifyPlaylistId: string): void => {
-    if (!canFindMissingSongs || !serverSync) return
+    if (!canFindMissingSongs || !serverSync || refusedWarmCodeRef.current === serverSync.accessCode) return
     const lastWarmedAt = lastWarmedAtRef.current.get(spotifyPlaylistId)
     if (lastWarmedAt !== undefined && Date.now() - lastWarmedAt < REVIEW_WARM_INTERVAL_MS) return
     lastWarmedAtRef.current.set(spotifyPlaylistId, Date.now())
-    warmReview(spotifyPlaylistId, serverSync.accessCode).catch((): void => undefined)
+    const { accessCode } = serverSync
+    warmReview(spotifyPlaylistId, accessCode).catch((error: unknown): void => {
+      if (isAuthFailure(error)) refusedWarmCodeRef.current = accessCode
+    })
   }
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cancelHoverWarmUp = (): void => {
@@ -273,7 +273,7 @@ export function SelectedPlaylistsPanel({
           role="alert"
           className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-300"
         >
-          {CODE_REFUSAL_MESSAGES[needsYou.codeRefusal]}
+          {needsYou.codeRefusal}
         </p>
       )}
       {serverSync && (

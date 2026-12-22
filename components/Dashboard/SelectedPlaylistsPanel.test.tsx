@@ -436,14 +436,29 @@ describe('SelectedPlaylistsPanel Lidarr entry point', () => {
   it('says when the access code is locked out after too many wrong attempts', async () => {
     fetchMock.mockImplementation(async (url: string): Promise<Response> =>
       url === '/api/sync/attention'
-        ? new Response(JSON.stringify({ error: 'Too many attempts; try again later' }), { status: 429 })
+        ? new Response(JSON.stringify({ error: 'Too many attempts; try again later' }), { status: 429, headers: { 'Retry-After': '720' } })
         : new Response(JSON.stringify({ playlists: [] }), { status: 200 }),
     );
 
     renderPanel([exportedRow()], selfHosted(authorisedLidarr));
 
-    expect((await screen.findByRole('alert')).textContent).toBe(
-      'Too many wrong access codes were tried. Enter the right code in Settings → Self-hosted.',
+    expect((await screen.findByRole('alert')).textContent).toBe('Too many wrong access codes. Try again in 12 minutes.');
+  });
+
+  it('stops warming up reviews once the server refuses the access code', async () => {
+    fetchMock.mockImplementation(async (url: string): Promise<Response> =>
+      url === '/api/sync/warm'
+        ? new Response(JSON.stringify({ error: 'Access code required' }), { status: 401 })
+        : new Response(JSON.stringify(url === '/api/sync/attention' ? NO_NEEDS_YOU : { playlists: [] }), { status: 200 }),
     );
+    renderPanel([exportedRow(), exportedRow({ id: 'playlist-2', name: 'Gym' })], selfHosted(authorisedLidarr));
+    const [firstButton, secondButton] = screen.getAllByRole('button', { name: 'Find 3 missing songs in Lidarr' });
+    fireEvent.focus(firstButton);
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/sync/warm')).toHaveLength(1));
+
+    fireEvent.focus(secondButton);
+    await act(async () => {});
+
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/sync/warm')).toHaveLength(1);
   });
 });

@@ -110,6 +110,20 @@ describe('lidarr-client', () => {
     ]);
   });
 
+  it('explains a locked-out access code with how long it lasts', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Too many attempts; try again later' }), { status: 429, headers: { 'Retry-After': '120' } }));
+
+    await expect(fetchNeedsYou('secret-code', signal)).rejects.toThrow('Too many wrong access codes. Try again in 2 minutes.');
+  });
+
+  it('explains a refused access code and points to Settings', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Access code required' }, 401));
+
+    await expect(resolveMissing({ spotifyPlaylistId: 'playlist-1', positions: [0], mode: 'single' }, 'secret-code', signal)).rejects.toThrow(
+      'The server no longer accepts your access code. Enter it again in Settings → Self-hosted.',
+    );
+  });
+
   it('sends the chosen release with the positions to resolve', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [resolvedTrack] }));
 

@@ -1,4 +1,4 @@
-import { readServerError, SyncRequestError } from '@/lib/self-hosted/sync-client';
+import { toSyncRequestError } from '@/lib/self-hosted/sync-client';
 import { ACCESS_CODE_HEADER } from '@/lib/self-hosted/types';
 import type {
   LidarrReleaseSummary,
@@ -41,7 +41,7 @@ const sendLidarrApi = async (url: string, init: RequestInit, accessCode: string)
     headers: { ...(init.headers as Record<string, string>), [ACCESS_CODE_HEADER]: accessCode },
     cache: 'no-store',
   });
-  if (!response.ok) throw new SyncRequestError(await readServerError(response), response.status);
+  if (!response.ok) throw await toSyncRequestError(response);
   return response;
 };
 
